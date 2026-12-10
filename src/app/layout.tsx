@@ -26,9 +26,9 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "VibeDrama — Original Vertical Drama Streaming & Showrunner Studio",
+  title: "VibeDrama — Interactive Serialized Drama & Writers' Room",
   description:
-    "Watch serialized 60-second vertical real-life dramas and build your own shows with VibeDrama's built-in Cast Web, Script & MP4 Clip Studio, and $0 Free Tier Gemini TTS.",
+    "Watch grounded 9:16 serialized dramas where your cliffhanger decisions permanently bend the cast tension web—plus a built-in Writers' Room with MP4 clip uploads and $0 Free Tier Gemini TTS.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -37,7 +37,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${plusJakarta.variable} ${playfairDrama.variable} ${ibmPlexMono.variable} h-full antialiased dark`}
     >
-      <body className="min-h-full bg-[#07070B] text-white font-sans selection:bg-[#FF3B6B]/30 selection:text-white">
+      <body className="min-h-full bg-[#0B0A0F] text-[#F7F5F0] font-sans selection:bg-[#C8FF2E]/30 selection:text-white">
         {children}
       </body>
     </html>

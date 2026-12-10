@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Cpu,
   Film,
-  Flame,
+  GitBranch,
   Loader2,
   Mic,
   Play,
@@ -30,6 +30,8 @@ import {
 } from "@/types/studio";
 import { CINEMATIC_PALETTES } from "@/services/mediaProvider";
 import type { PipelineStepReport } from "@/services/aiPipeline";
+import { RelationshipGraph } from "./RelationshipGraph";
+import type { CanonChoiceRecord } from "./VibeShortsPlayer";
 
 const GEMINI_TTS_VOICES = ["Zephyr", "Puck", "Kore", "Fenrir"] as const;
 const PALETTE_KEYS = Object.keys(CINEMATIC_PALETTES) as PosterThemeKey[];
@@ -41,6 +43,7 @@ interface VibeStudioPanelProps {
   activeSeries: SeriesDTO;
   activeEpisodeNum: number;
   initialSubTab?: StudioSubTab;
+  canonChoices: CanonChoiceRecord[];
   onSelectSeries: (seriesId: string) => void;
   onSelectEpisodeNum: (epNum: number) => void;
   onWatchEpisode: (seriesId: string, epNum: number) => void;
@@ -59,20 +62,12 @@ interface VibeStudioPanelProps {
   onToast: (msg: string) => void;
 }
 
-const STATUS_BADGE: Record<string, string> = {
-  DATING: "bg-[#FF3B6B]/20 text-[#FF7A9C] border-[#FF3B6B]/40",
-  FEUDING: "bg-[#EF4444]/20 text-[#FCA5A5] border-[#EF4444]/40",
-  HIDING_SECRET: "bg-[#8B5CF6]/20 text-[#C4B5FD] border-[#8B5CF6]/40",
-  BLACKMAILING: "bg-[#F59E0B]/20 text-[#FDE68A] border-[#F59E0B]/40",
-  EXES: "bg-[#F43F5E]/20 text-[#FDA4AF] border-[#F43F5E]/40",
-  BEST_FRIENDS: "bg-[#22D3EE]/20 text-[#67E8F9] border-[#22D3EE]/40",
-};
-
 export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
   catalog,
   activeSeries,
   activeEpisodeNum,
   initialSubTab = "script",
+  canonChoices,
   onSelectSeries,
   onSelectEpisodeNum,
   onWatchEpisode,
@@ -98,7 +93,6 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
     [activeSeries.episodes, activeEpisodeNum]
   );
 
-  // Script & MP4 Editor state
   const [draft, setDraft] = useState<EpisodeDTO | null>(sourceEpisode);
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -109,12 +103,11 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Create New Show state ($0 Free Tier default)
+  // Pitch New Series state ($0 Free Tier default)
   const [premise, setPremise] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [setting, setSetting] = useState<string>(STUDIO_SETTINGS[0].id);
   const [posterTheme, setPosterTheme] = useState<PosterThemeKey>("group_chat");
-  const [totalEpisodes, setTotalEpisodes] = useState(25);
   const [themes, setThemes] = useState<string[]>([
     "Rumors & Viral Leaks",
     "Class Divide",
@@ -151,21 +144,22 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
     return map;
   }, [activeSeries.characters]);
 
-  const charNameMap = useMemo(
-    () => new Map(activeSeries.characters.map((c) => [c.id, c.name])),
-    [activeSeries.characters]
+  const seriesChoices = useMemo(
+    () => canonChoices.filter((c) => c.seriesId === activeSeries.id),
+    [canonChoices, activeSeries.id]
   );
 
   const patchLocalScene = (sceneId: string, patch: Partial<SceneDTO>) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        scenes: prev.scenes.map((sc) =>
-          sc.id === sceneId ? { ...sc, ...patch } : sc
-        ),
-      };
-    });
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            scenes: prev.scenes.map((sc) =>
+              sc.id === sceneId ? { ...sc, ...patch } : sc
+            ),
+          }
+        : prev
+    );
   };
 
   const handleUploadClip = async (scene: SceneDTO, file: File) => {
@@ -181,7 +175,7 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
       if (!res.ok || !data.videoUrl) throw new Error(data.error || "Upload failed");
       patchLocalScene(scene.id, { videoUrl: data.videoUrl });
       onSceneMediaUpdated(activeSeries.id, scene.id, { videoUrl: data.videoUrl });
-      onToast(`Uploaded MP4 clip for Scene ${scene.sceneOrder}!`);
+      onToast(`Attached MP4 clip to Scene ${scene.sceneOrder}!`);
     } catch {
       const objectUrl = URL.createObjectURL(file);
       patchLocalScene(scene.id, { videoUrl: objectUrl });
@@ -225,7 +219,7 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
       });
       const data = await res.json();
       if (data.mode === "no_key") {
-        onToast("Add GEMINI_API_KEY in Vercel/env to synthesize Free Tier TTS.");
+        onToast("Set GEMINI_API_KEY on the server to synthesize Free Tier TTS.");
         return;
       }
       if (!data.audioUrl) {
@@ -264,9 +258,9 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
       if (!res.ok) throw new Error(data.error || "Save failed");
       onEpisodeUpdated(activeSeries.id, data.episode ?? draft);
       setIsDirty(false);
-      onToast(`Saved EP ${draft.episodeNumber} script!`);
+      onToast(`Saved EP ${draft.episodeNumber} edits!`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : "Could not save script");
+      onToast(err instanceof Error ? err.message : "Could not save edits");
     } finally {
       setSaving(false);
     }
@@ -281,7 +275,7 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
         body: JSON.stringify({ trustScore: nextTrust }),
       });
     } catch {
-      // non-fatal for memory-store sessions
+      // memory store fallback
     }
   };
 
@@ -309,12 +303,12 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
             premise.trim() ||
             (newTitle.trim()
               ? `A grounded teen micro-drama called "${newTitle.trim()}" about ${themes.join(", ")}.`
-              : "A leaked senior voice memo exposes a scholarship betrayal right before finals."),
+              : "A leaked voice memo exposes an academic cover-up right before midterms."),
           title: newTitle.trim() || undefined,
           setting,
           posterTheme,
           episodeCount: 3,
-          totalEpisodes,
+          totalEpisodes: 5,
           themes,
           fullAiVideoMode: Boolean(hasGeminiKey && generateVideos),
           generateVideos: Boolean(hasGeminiKey && generateVideos),
@@ -327,345 +321,403 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
       setNewTitle("");
       onSeriesCreated(data.series, data.pipelineReport);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : "Failed to generate show");
+      onToast(err instanceof Error ? err.message : "Failed to pitch series");
     } finally {
       setCreating(false);
     }
   };
 
   return (
-    <div className="flex-1 pb-24">
-      {/* Sticky Studio Header */}
-      <header className="sticky top-0 z-20 bg-[#07070B]/95 backdrop-blur-md border-b border-white/[0.07] px-4 pt-4 pb-3 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <span className="font-mono-code text-[10px] font-bold uppercase tracking-widest text-[#FF3B6B]">
-              VIBEDRAMA SHOWRUNNER STUDIO
-            </span>
-            <h1 className="text-lg font-extrabold text-white leading-tight">
-              Create &amp; Direct
-            </h1>
+    <div className="w-full max-w-6xl mx-auto px-4 lg:px-6 pt-5 pb-28 lg:pb-12 space-y-6">
+      {/* Writers' Room Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
+        <div>
+          <span className="font-mono-code text-[10px] font-bold uppercase tracking-[0.22em] text-[#C8FF2E]">
+            VIBEDRAMA WRITERS&apos; ROOM
+          </span>
+          <h1 className="font-serif-drama text-2xl sm:text-3xl font-bold text-[#F7F5F0] mt-1">
+            Direct, Branch &amp; Assemble
+          </h1>
+          <p className="text-xs text-[#9A96A6] mt-1">
+            Shape cast relationships, attach external MP4 clips per scene, voice lines with Free Tier Gemini TTS, or pitch a brand-new season.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-[#14131B] p-1 border border-white/10">
+            {(
+              [
+                { id: "script", label: "Scene Director & MP4s", icon: Film },
+                { id: "cast", label: "Story Web & Cast", icon: Users },
+                { id: "create", label: "Pitch New Series", icon: Plus },
+              ] as Array<{
+                id: StudioSubTab;
+                label: string;
+                icon: React.ComponentType<{ className?: string }>;
+              }>
+            ).map((t) => {
+              const Icon = t.icon;
+              const active = subTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSubTab(t.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                    active
+                      ? "bg-[#C8FF2E] text-[#0B0A0F]"
+                      : "text-[#9A96A6] hover:text-white"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
           </div>
+
           <button
             type="button"
             onClick={() => onWatchEpisode(activeSeries.id, activeEpisodeNum)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-3.5 py-1.5 text-xs font-extrabold text-white shadow cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#C8FF2E]/45 bg-[#C8FF2E]/10 px-4 py-2 text-xs font-extrabold text-[#C8FF2E] hover:bg-[#C8FF2E]/20 cursor-pointer"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
-            Watch 9:16
+            Play on Stage
           </button>
         </div>
+      </div>
 
-        {/* 3 Studio Sub-Tabs */}
-        <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#12121A] p-1 border border-white/[0.06]">
-          {(
-            [
-              { id: "script", label: "Script & MP4s", icon: Film },
-              { id: "cast", label: "Cast & Web", icon: Users },
-              { id: "create", label: "New Show", icon: Plus },
-            ] as Array<{
-              id: StudioSubTab;
-              label: string;
-              icon: React.ComponentType<{ className?: string }>;
-            }>
-          ).map((t) => {
-            const Icon = t.icon;
-            const active = subTab === t.id;
-            return (
+      {/* Active Series & Episode Bar */}
+      {subTab !== "create" && (
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={activeSeries.id}
+            onChange={(e) => {
+              onSelectSeries(e.target.value);
+              onSelectEpisodeNum(1);
+            }}
+            className="rounded-xl border border-white/12 bg-[#14131B] px-3.5 py-2 text-xs font-bold text-[#F7F5F0] min-w-[220px]"
+          >
+            {catalog.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.title}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {activeSeries.episodes.map((ep) => (
               <button
-                key={t.id}
+                key={ep.id}
                 type="button"
-                onClick={() => setSubTab(t.id)}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-[11px] font-bold transition cursor-pointer ${
-                  active
-                    ? "bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] text-white shadow"
-                    : "text-[#9494A8] hover:text-white"
+                onClick={() => onSelectEpisodeNum(ep.episodeNumber)}
+                className={`rounded-lg px-3 py-1.5 font-mono-code text-xs font-bold border transition cursor-pointer ${
+                  ep.episodeNumber === activeEpisodeNum
+                    ? "border-[#C8FF2E] bg-[#C8FF2E] text-[#0B0A0F]"
+                    : "border-white/10 bg-[#14131B] text-[#9A96A6] hover:text-white"
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                {t.label}
+                EP {ep.episodeNumber}
               </button>
-            );
-          })}
-        </div>
-
-        {/* Active Show & Episode Selector (when editing existing series) */}
-        {subTab !== "create" && (
-          <div className="grid grid-cols-3 gap-2">
-            <select
-              value={activeSeries.id}
-              onChange={(e) => {
-                onSelectSeries(e.target.value);
-                onSelectEpisodeNum(1);
-              }}
-              className="col-span-2 rounded-xl border border-white/10 bg-[#12121A] px-3 py-2 text-xs font-semibold text-white truncate"
-            >
-              {catalog.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.title}
-                </option>
-              ))}
-            </select>
-            <select
-              value={activeEpisodeNum}
-              onChange={(e) => onSelectEpisodeNum(Number(e.target.value))}
-              className="rounded-xl border border-white/10 bg-[#12121A] px-2.5 py-2 text-xs font-bold text-[#FF7A9C]"
-            >
-              {activeSeries.episodes.map((ep) => (
-                <option key={ep.id} value={ep.episodeNumber}>
-                  EP {ep.episodeNumber}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-      </header>
-
-      {/* ================= SUB-TAB 1: SCRIPT & MP4 CLIPS ================= */}
-      {subTab === "script" && draft && (
-        <div className="px-4 pt-4 space-y-3.5">
-          {/* Episode A/B Plot Card + Save Button */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#12121A] p-3.5 space-y-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="font-mono-code text-[10px] font-bold text-[#22D3EE] uppercase">
-                  EPISODE {draft.episodeNumber} · {draft.scenes.length} SCENES
-                </div>
-                <h2 className="text-sm font-extrabold text-white mt-0.5">
-                  {draft.title}
-                </h2>
-              </div>
-              {isDirty && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleSaveScript}
-                  className="shrink-0 inline-flex items-center gap-1 rounded-full bg-[#10B981] px-3 py-1.5 text-[11px] font-extrabold text-[#04130D] cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  {saving ? "Saving..." : "Save"}
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <div className="rounded-xl bg-[#0B0B12] border border-white/[0.06] p-2.5">
-                <div className="font-mono-code text-[9px] font-bold text-[#FF3B6B] uppercase">
-                  A-PLOT
-                </div>
-                <div className="text-white/90 font-semibold line-clamp-2 mt-0.5">
-                  {draft.aPlotTitle}
-                </div>
-              </div>
-              <div className="rounded-xl bg-[#0B0B12] border border-white/[0.06] p-2.5">
-                <div className="font-mono-code text-[9px] font-bold text-[#8B5CF6] uppercase">
-                  B-PLOT
-                </div>
-                <div className="text-white/90 font-semibold line-clamp-2 mt-0.5">
-                  {draft.bPlotTitle}
-                </div>
-              </div>
-            </div>
+            ))}
           </div>
 
-          {/* Scene Cards with Upload MP4 Clip + Gemini TTS */}
-          {draft.scenes.map((scene, sIdx) => {
-            const isUploading = uploadingSceneId === scene.id;
-            const isTtsLoading = ttsLoadingSceneId === scene.id;
-            return (
-              <div
-                key={scene.id}
-                className="rounded-2xl border border-white/[0.08] bg-[#12121A] p-3.5 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="rounded bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-1.5 py-0.5 font-mono-code text-[10px] font-black text-white shrink-0">
-                      SC {scene.sceneOrder}
-                    </span>
-                    <span className="font-mono-code text-[10px] uppercase text-white/85 truncate">
-                      {scene.beatType.replace(/_/g, " ")}
-                    </span>
-                  </div>
-                  <span className="font-mono-code text-[10px] text-[#9494A8] shrink-0">
-                    {scene.durationSeconds}s
-                  </span>
-                </div>
-
-                {/* Upload MP4 Clip & Free Tier Gemini TTS buttons */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    ref={(el) => {
-                      fileInputRefs.current[scene.id] = el;
-                    }}
-                    type="file"
-                    accept="video/mp4,video/webm"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) handleUploadClip(scene, file);
-                      e.target.value = "";
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={isUploading}
-                    onClick={() => fileInputRefs.current[scene.id]?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B6B] px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#E11D48] disabled:opacity-50 cursor-pointer"
-                  >
-                    {isUploading ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Upload className="h-3.5 w-3.5" />
-                    )}
-                    {isUploading
-                      ? "Uploading..."
-                      : scene.videoUrl
-                        ? "Replace MP4 Clip"
-                        : "Upload MP4 Clip"}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isTtsLoading}
-                    onClick={() => handleGenerateSceneTts(scene)}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3 py-1.5 text-[11px] font-bold text-[#DDD6FE] hover:bg-[#8B5CF6]/25 disabled:opacity-50 cursor-pointer"
-                  >
-                    {isTtsLoading ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Mic className="h-3.5 w-3.5" />
-                    )}
-                    {isTtsLoading
-                      ? "Voicing..."
-                      : scene.audioUrl
-                        ? "Re-Voice TTS"
-                        : "Gemini TTS ($0)"}
-                  </button>
-                </div>
-
-                {/* Attached Media Badges */}
-                {(scene.videoUrl || scene.audioUrl) && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {scene.videoUrl && (
-                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/35 bg-[#10B981]/10 px-2.5 py-1 text-[10px] font-bold text-[#6EE7B7]">
-                        <Video className="h-3 w-3" />
-                        <span>MP4 Attached</span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveClip(scene)}
-                          title="Remove MP4"
-                          className="ml-1 text-white/60 hover:text-[#FCA5A5] cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    )}
-                    {scene.audioUrl && (
-                      <button
-                        type="button"
-                        onClick={() => handlePreviewAudio(scene.audioUrl!)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-2.5 py-1 text-[10px] font-bold text-[#67E8F9] cursor-pointer"
-                      >
-                        <Volume2 className="h-3 w-3" />
-                        <span>Play Gemini TTS WAV</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Set Backdrop & Location Tag */}
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={scene.locationKey}
-                    onChange={(e) => {
-                      patchLocalScene(scene.id, {
-                        locationKey: e.target.value as LocationKey,
-                      });
-                      setIsDirty(true);
-                    }}
-                    className="rounded-lg border border-white/10 bg-[#0B0B12] px-2.5 py-1.5 text-[11px] text-white"
-                  >
-                    {(Object.keys(LOCATION_LABELS) as LocationKey[]).map(
-                      (lk) => (
-                        <option key={lk} value={lk}>
-                          {LOCATION_LABELS[lk]}
-                        </option>
-                      )
-                    )}
-                  </select>
-                  <input
-                    value={scene.locationTag}
-                    onChange={(e) => {
-                      patchLocalScene(scene.id, { locationTag: e.target.value });
-                      setIsDirty(true);
-                    }}
-                    className="rounded-lg border border-white/10 bg-[#0B0B12] px-2.5 py-1.5 font-mono-code text-[10px] text-white"
-                  />
-                </div>
-
-                {/* Dialogue Lines */}
-                <div className="space-y-1.5">
-                  {scene.lines.map((line, lIdx) => (
-                    <div
-                      key={line.id}
-                      className="rounded-xl bg-[#0B0B12] border border-white/[0.06] px-2.5 py-2 space-y-1"
-                    >
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="font-bold text-[#FF7A9C]">
-                          {line.speakerLabel}
-                        </span>
-                        <span className="font-mono-code text-[9px] text-[#9494A8]">
-                          {line.emotion}
-                        </span>
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={line.text}
-                        onChange={(e) => {
-                          const nextText = e.target.value;
-                          setDraft((prev) => {
-                            if (!prev) return prev;
-                            const scenes = [...prev.scenes];
-                            const lines = [...scenes[sIdx].lines];
-                            lines[lIdx] = { ...lines[lIdx], text: nextText };
-                            scenes[sIdx] = { ...scenes[sIdx], lines };
-                            return { ...prev, scenes };
-                          });
-                          setIsDirty(true);
-                        }}
-                        className="w-full bg-transparent text-xs text-white/95 focus:outline-none resize-none leading-snug"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
+          {subTab === "script" && isDirty && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSaveScript}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[#10B981] px-4 py-2 text-xs font-extrabold text-[#04130D] cursor-pointer disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saving ? "Saving..." : "Save Episode Script"}
+            </button>
+          )}
         </div>
       )}
 
-      {/* ================= SUB-TAB 2: ENSEMBLE CAST & TENSION WEB ================= */}
+      {/* ================= TAB 1: SCENE DIRECTOR & MP4 CLIPS ================= */}
+      {subTab === "script" && draft && (
+        <div className="space-y-4">
+          <div className="grid md:grid-cols-2 gap-3">
+            <div className="rounded-2xl border border-white/[0.08] bg-[#14131B] p-4 space-y-1">
+              <span className="font-mono-code text-[10px] font-bold uppercase text-[#FF4D3D]">
+                A-PLOT · REAL-LIFE STAKES
+              </span>
+              <div className="text-sm font-extrabold text-[#F7F5F0]">
+                {draft.aPlotTitle}
+              </div>
+              <p className="text-xs text-[#9A96A6] leading-relaxed">
+                {draft.aPlotSummary}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-[#14131B] p-4 space-y-1">
+              <span className="font-mono-code text-[10px] font-bold uppercase text-[#818CF8]">
+                B-PLOT · SOCIAL FALLOUT
+              </span>
+              <div className="text-sm font-extrabold text-[#F7F5F0]">
+                {draft.bPlotTitle}
+              </div>
+              <p className="text-xs text-[#9A96A6] leading-relaxed">
+                {draft.bPlotSummary}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            {draft.scenes.map((scene, sIdx) => {
+              const isUploading = uploadingSceneId === scene.id;
+              const isTtsLoading = ttsLoadingSceneId === scene.id;
+              return (
+                <div
+                  key={scene.id}
+                  className="rounded-2xl border border-white/10 bg-[#14131B] p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="rounded bg-[#C8FF2E] px-2 py-0.5 font-mono-code text-[10px] font-black text-[#0B0A0F] shrink-0">
+                        SC {scene.sceneOrder}
+                      </span>
+                      <span className="font-mono-code text-[10px] uppercase text-white/85 truncate">
+                        {scene.beatType.replace(/_/g, " ")}
+                      </span>
+                    </div>
+                    <span className="font-mono-code text-[10px] text-[#9A96A6]">
+                      {scene.durationSeconds}s
+                    </span>
+                  </div>
+
+                  {/* Upload MP4 Clip + Gemini TTS */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={(el) => {
+                        fileInputRefs.current[scene.id] = el;
+                      }}
+                      type="file"
+                      accept="video/mp4,video/webm"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleUploadClip(scene, file);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => fileInputRefs.current[scene.id]?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#C8FF2E] px-3 py-1.5 text-[11px] font-extrabold text-[#0B0A0F] hover:bg-[#D8FF63] disabled:opacity-50 cursor-pointer"
+                    >
+                      {isUploading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      {isUploading
+                        ? "Uploading..."
+                        : scene.videoUrl
+                          ? "Replace MP4 Clip"
+                          : "Upload MP4 Clip"}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isTtsLoading}
+                      onClick={() => handleGenerateSceneTts(scene)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-bold text-[#F7F5F0] hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isTtsLoading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C8FF2E]" />
+                      ) : (
+                        <Mic className="h-3.5 w-3.5 text-[#C8FF2E]" />
+                      )}
+                      {isTtsLoading
+                        ? "Voicing..."
+                        : scene.audioUrl
+                          ? "Re-Voice TTS"
+                          : "Gemini TTS ($0)"}
+                    </button>
+                  </div>
+
+                  {(scene.videoUrl || scene.audioUrl) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {scene.videoUrl && (
+                        <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/35 bg-[#10B981]/10 px-2.5 py-1 text-[10px] font-bold text-[#6EE7B7]">
+                          <Video className="h-3 w-3" />
+                          <span>MP4 Attached</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveClip(scene)}
+                            title="Remove clip"
+                            className="ml-1 text-white/60 hover:text-[#FCA5A5] cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                      {scene.audioUrl && (
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewAudio(scene.audioUrl!)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#C8FF2E]/35 bg-[#C8FF2E]/10 px-2.5 py-1 text-[10px] font-bold text-[#C8FF2E] cursor-pointer"
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          <span>Play Gemini TTS WAV</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={scene.locationKey}
+                      onChange={(e) => {
+                        patchLocalScene(scene.id, {
+                          locationKey: e.target.value as LocationKey,
+                        });
+                        setIsDirty(true);
+                      }}
+                      className="rounded-lg border border-white/10 bg-[#0B0A0F] px-2.5 py-1.5 text-xs text-white"
+                    >
+                      {(Object.keys(LOCATION_LABELS) as LocationKey[]).map(
+                        (lk) => (
+                          <option key={lk} value={lk}>
+                            {LOCATION_LABELS[lk]}
+                          </option>
+                        )
+                      )}
+                    </select>
+                    <input
+                      value={scene.locationTag}
+                      onChange={(e) => {
+                        patchLocalScene(scene.id, {
+                          locationTag: e.target.value,
+                        });
+                        setIsDirty(true);
+                      }}
+                      className="rounded-lg border border-white/10 bg-[#0B0A0F] px-2.5 py-1.5 font-mono-code text-[11px] text-white"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {scene.lines.map((line, lIdx) => (
+                      <div
+                        key={line.id}
+                        className="rounded-xl bg-[#0B0A0F] border border-white/[0.06] px-3 py-2 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="font-bold text-[#C8FF2E]">
+                            {line.speakerLabel}
+                          </span>
+                          <span className="font-mono-code text-[#9A96A6]">
+                            {line.emotion}
+                          </span>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={line.text}
+                          onChange={(e) => {
+                            const nextText = e.target.value;
+                            setDraft((prev) => {
+                              if (!prev) return prev;
+                              const scenes = [...prev.scenes];
+                              const lines = [...scenes[sIdx].lines];
+                              lines[lIdx] = { ...lines[lIdx], text: nextText };
+                              scenes[sIdx] = { ...scenes[sIdx], lines };
+                              return { ...prev, scenes };
+                            });
+                            setIsDirty(true);
+                          }}
+                          className="w-full bg-transparent text-xs text-[#F7F5F0] focus:outline-none resize-none leading-snug"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ================= TAB 2: INTERACTIVE STORY WEB & CAST BIBLE ================= */}
       {subTab === "cast" && (
-        <div className="px-4 pt-4 space-y-4">
-          <div className="space-y-2.5">
+        <div className="grid lg:grid-cols-2 gap-6 items-start">
+          <div className="space-y-4">
+            <RelationshipGraph
+              characters={activeSeries.characters}
+              relationships={activeSeries.relationships}
+              onTrustChange={handleTrustChange}
+            />
+
+            {/* Canon Decision Log for this Series */}
+            <div className="rounded-2xl border border-white/10 bg-[#14131B] p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <GitBranch className="h-4 w-4 text-[#C8FF2E]" />
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#F7F5F0]">
+                  Your Canon Choices ({seriesChoices.length})
+                </h3>
+              </div>
+              {seriesChoices.length === 0 ? (
+                <p className="text-xs text-[#9A96A6] leading-relaxed">
+                  Watch an episode on the Stage and make a cliffhanger choice to permanently bend this cast&apos;s trust web.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {seriesChoices.map((ch) => (
+                    <div
+                      key={ch.id}
+                      className="rounded-xl bg-[#0B0A0F] border border-white/[0.06] p-3 space-y-1"
+                    >
+                      <div className="flex items-center justify-between font-mono-code text-[10px]">
+                        <span className="text-[#C8FF2E] font-bold">
+                          EP {ch.episodeNumber} DECISION
+                        </span>
+                        <span
+                          className={
+                            ch.trustDelta >= 0
+                              ? "text-[#C8FF2E]"
+                              : "text-[#FF4D3D]"
+                          }
+                        >
+                          Trust {ch.trustDelta >= 0 ? `+${ch.trustDelta}` : ch.trustDelta}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-[#F7F5F0]">
+                        {ch.choiceLabel}
+                      </div>
+                      <p className="text-[11px] text-[#9A96A6]">
+                        {ch.consequenceSummary}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Ensemble Cast Bible */}
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#9494A8]">
+              <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#9A96A6]">
                 Ensemble Cast Bible ({activeSeries.characters.length})
               </h2>
-              <span className="font-mono-code text-[10px] text-[#22D3EE]">
+              <span className="font-mono-code text-[10px] text-[#C8FF2E]">
                 GEMINI TTS VOICES
               </span>
             </div>
             {activeSeries.characters.map((char, idx) => (
               <div
                 key={char.id}
-                className="rounded-2xl border border-white/[0.08] bg-[#12121A] p-3.5 space-y-2"
+                className="rounded-2xl border border-white/10 bg-[#14131B] p-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-3">
                     <div
-                      className="h-9 w-9 rounded-full flex items-center justify-center font-black text-xs text-white border border-white/15 shrink-0"
+                      className="h-10 w-10 rounded-full flex items-center justify-center font-black text-xs text-white border border-white/15 shrink-0"
                       style={{
-                        backgroundColor: char.avatarConfig?.outfitColor || "#3B1F3A",
+                        backgroundColor:
+                          char.avatarConfig?.outfitColor || "#2A2438",
                       }}
                     >
                       {char.name
@@ -675,33 +727,33 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
                         .slice(0, 2)}
                     </div>
                     <div>
-                      <div className="text-sm font-extrabold text-white">
+                      <div className="text-sm font-extrabold text-[#F7F5F0]">
                         {char.name}{" "}
-                        <span className="text-xs font-medium text-[#9494A8]">
+                        <span className="text-xs font-normal text-[#9A96A6]">
                           · {char.age}
                         </span>
                       </div>
-                      <div className="text-[11px] text-[#C084FC] font-semibold">
+                      <div className="text-[11px] text-[#C8FF2E] font-semibold">
                         {char.gradeOrRole} · {char.socialCircle}
                       </div>
                     </div>
                   </div>
-                  <span className="rounded-full border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-2.5 py-0.5 font-mono-code text-[10px] font-bold text-[#67E8F9]">
+                  <span className="rounded-full border border-white/15 bg-[#0B0A0F] px-2.5 py-0.5 font-mono-code text-[10px] font-bold text-[#F7F5F0]">
                     🎙 {char.voiceName || GEMINI_TTS_VOICES[idx % 4]}
                   </span>
                 </div>
-                <p className="text-xs text-white/80 leading-relaxed">
+                <p className="text-xs text-[#D4D1DD] leading-relaxed">
                   {char.familyPressure}
                 </p>
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="rounded-xl bg-[#0B0B12] p-2">
-                    <span className="font-mono-code text-[9px] text-[#FF3B6B] uppercase block">
-                      CORE FLAW
+                  <div className="rounded-xl bg-[#0B0A0F] p-2.5">
+                    <span className="font-mono-code text-[9px] text-[#FF4D3D] uppercase block font-bold">
+                      FLAW
                     </span>
                     <span className="text-white/85">{char.flaw}</span>
                   </div>
-                  <div className="rounded-xl bg-[#0B0B12] p-2">
-                    <span className="font-mono-code text-[9px] text-[#8B5CF6] uppercase block">
+                  <div className="rounded-xl bg-[#0B0A0F] p-2.5">
+                    <span className="font-mono-code text-[9px] text-[#818CF8] uppercase block font-bold">
                       BAGGAGE / SECRET
                     </span>
                     <span className="text-white/85">{char.baggage}</span>
@@ -710,128 +762,65 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
               </div>
             ))}
           </div>
-
-          {/* Relationship & Tension Web */}
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-1.5">
-              <Flame className="h-3.5 w-3.5 text-[#FF3B6B]" />
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#9494A8]">
-                Serialized Relationship &amp; Tension Web
-              </h2>
-            </div>
-            {activeSeries.relationships.length === 0 ? (
-              <div className="rounded-2xl border border-white/[0.08] bg-[#12121A] p-4 text-xs text-[#9494A8]">
-                No relationship edges mapped yet for this series.
-              </div>
-            ) : (
-              activeSeries.relationships.map((rel) => {
-                const fromName =
-                  rel.fromCharName ??
-                  charNameMap.get(rel.fromCharId) ??
-                  "Character A";
-                const toName =
-                  rel.toCharName ??
-                  charNameMap.get(rel.toCharId) ??
-                  "Character B";
-                const badgeCls =
-                  STATUS_BADGE[rel.status] ??
-                  "bg-white/10 text-white border-white/20";
-                return (
-                  <div
-                    key={rel.id}
-                    className="rounded-2xl border border-white/[0.08] bg-[#12121A] p-3.5 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="text-xs font-extrabold text-white">
-                        {fromName.split(" ")[0]}{" "}
-                        <span className="text-[#FF3B6B]">↔</span>{" "}
-                        {toName.split(" ")[0]}
-                      </div>
-                      <span
-                        className={`rounded-full border px-2 py-0.5 font-mono-code text-[9px] font-bold uppercase ${badgeCls}`}
-                      >
-                        {rel.status.replace(/_/g, " ")}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-[#9494A8] leading-snug">
-                      {rel.historyNote}
-                    </p>
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-mono-code text-[10px] text-[#9494A8] w-16">
-                        Trust {rel.trustScore}
-                      </span>
-                      <input
-                        type="range"
-                        min={-100}
-                        max={100}
-                        value={rel.trustScore}
-                        onChange={(e) =>
-                          handleTrustChange(rel, Number(e.target.value))
-                        }
-                        className="flex-1 accent-[#FF3B6B]"
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
         </div>
       )}
 
-      {/* ================= SUB-TAB 3: CREATE NEW SERIES ($0 FREE TIER) ================= */}
+      {/* ================= TAB 3: PITCH NEW SERIES ($0 FREE TIER) ================= */}
       {subTab === "create" && (
-        <form onSubmit={handleCreateShow} className="px-4 pt-4 space-y-4">
+        <form
+          onSubmit={handleCreateShow}
+          className="max-w-2xl rounded-3xl border border-white/10 bg-[#14131B] p-6 space-y-5"
+        >
           <div
-            className={`rounded-2xl border px-3.5 py-2.5 flex items-center gap-2 text-xs ${
+            className={`rounded-2xl border px-4 py-3 flex items-center gap-2.5 text-xs ${
               hasGeminiKey
-                ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#A7F3D0]"
-                : "border-[#8B5CF6]/35 bg-[#8B5CF6]/10 text-[#DDD6FE]"
+                ? "border-[#C8FF2E]/35 bg-[#C8FF2E]/10 text-[#E4FF8E]"
+                : "border-white/12 bg-[#0B0A0F] text-[#D4D1DD]"
             }`}
           >
-            <Cpu className="h-4 w-4 shrink-0" />
+            <Cpu className="h-4 w-4 shrink-0 text-[#C8FF2E]" />
             <span className="font-semibold">
               {hasGeminiKey === null
                 ? "Checking $0 Free Tier Gemini pipeline..."
                 : hasGeminiKey
-                  ? "$0 Free Tier Active: Gemini 2.5 Flash Script + Multi-Speaker TTS"
-                  : "$0 Offline Illustrated Engine (Add GEMINI_API_KEY for Free TTS)"}
+                  ? "$0 Free Tier Active: Gemini 2.5 Flash Script + Gemini 2.5 Flash Preview TTS WAV Audio"
+                  : "$0 Illustrated Writers' Room Ready (Set GEMINI_API_KEY on server for Free Tier TTS)"}
             </span>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-[#9494A8] mb-1.5">
-              Drama Premise / Cold Open Hook
+            <label className="block text-xs font-bold text-[#9A96A6] mb-1.5">
+              Series Premise &amp; Central Dilemma
             </label>
             <textarea
               rows={3}
               value={premise}
               onChange={(e) => setPremise(e.target.value)}
-              placeholder="e.g. A working-class sophomore finds the dean's daughter selling AP exam keys—and wakes up framed in the school group chat..."
-              className="w-full rounded-xl border border-white/10 bg-[#12121A] px-3.5 py-2.5 text-xs text-white placeholder:text-white/30 focus:border-[#FF3B6B] focus:outline-none leading-relaxed"
+              placeholder="e.g. When the student radio station accidentally airs an unmuted hallway argument, four seniors have 24 hours before the disciplinary board meets..."
+              className="w-full rounded-xl border border-white/10 bg-[#0B0A0F] px-3.5 py-2.5 text-xs text-white placeholder:text-white/30 focus:border-[#C8FF2E] focus:outline-none leading-relaxed"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#9494A8] mb-1.5">
-                Title (Optional)
+              <label className="block text-xs font-bold text-[#9A96A6] mb-1.5">
+                Working Title (Optional)
               </label>
               <input
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="Auto-titled by Gemini..."
-                className="w-full rounded-xl border border-white/10 bg-[#12121A] px-3 py-2 text-xs text-white focus:border-[#FF3B6B] focus:outline-none"
+                placeholder="e.g. Dead Air"
+                className="w-full rounded-xl border border-white/10 bg-[#0B0A0F] px-3.5 py-2 text-xs text-white focus:border-[#C8FF2E] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#9494A8] mb-1.5">
+              <label className="block text-xs font-bold text-[#9A96A6] mb-1.5">
                 Setting
               </label>
               <select
                 value={setting}
                 onChange={(e) => setSetting(e.target.value)}
-                className="w-full rounded-xl border border-white/10 bg-[#12121A] px-3 py-2 text-xs text-white"
+                className="w-full rounded-xl border border-white/10 bg-[#0B0A0F] px-3.5 py-2 text-xs text-white"
               >
                 {STUDIO_SETTINGS.map((st) => (
                   <option key={st.id} value={st.id}>
@@ -842,38 +831,9 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 items-center">
-            <div>
-              <label className="block text-xs font-semibold text-[#9494A8] mb-1.5">
-                Season Length
-              </label>
-              <select
-                value={totalEpisodes}
-                onChange={(e) => setTotalEpisodes(Number(e.target.value))}
-                className="w-full rounded-xl border border-white/10 bg-[#12121A] px-3 py-2 text-xs text-white"
-              >
-                {[20, 25, 28, 32, 35].map((n) => (
-                  <option key={n} value={n}>
-                    {n} Episodes
-                  </option>
-                ))}
-              </select>
-            </div>
-            <label className="mt-4 inline-flex items-center gap-2 text-xs font-semibold text-white/85 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={generateVideos}
-                disabled={!hasGeminiKey}
-                onChange={(e) => setGenerateVideos(e.target.checked)}
-                className="accent-[#FF3B6B]"
-              />
-              <span>Paid AI Video Mode</span>
-            </label>
-          </div>
-
           <div>
-            <span className="block text-xs font-semibold text-[#9494A8] mb-1.5">
-              Visual Color Grade
+            <span className="block text-xs font-bold text-[#9A96A6] mb-1.5">
+              Cinematography Grade
             </span>
             <div className="grid grid-cols-3 gap-2">
               {PALETTE_KEYS.slice(0, 6).map((pk) => {
@@ -886,8 +846,8 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
                     onClick={() => setPosterTheme(pk)}
                     className={`rounded-xl border p-2 text-left transition cursor-pointer ${
                       active
-                        ? "border-[#FF3B6B] bg-[#FF3B6B]/15"
-                        : "border-white/10 bg-[#12121A]"
+                        ? "border-[#C8FF2E] bg-[#C8FF2E]/10"
+                        : "border-white/10 bg-[#0B0A0F]"
                     }`}
                   >
                     <div
@@ -906,8 +866,8 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
           </div>
 
           <div>
-            <span className="block text-xs font-semibold text-[#9494A8] mb-1.5">
-              Core Real-Life Stakes
+            <span className="block text-xs font-bold text-[#9A96A6] mb-1.5">
+              Real-Life Drama Stakes
             </span>
             <div className="flex flex-wrap gap-1.5">
               {CORE_THEMES.map((th) => {
@@ -917,10 +877,10 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
                     key={th}
                     type="button"
                     onClick={() => toggleTheme(th)}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold border transition cursor-pointer ${
+                    className={`rounded-full px-3 py-1 text-[11px] font-bold border transition cursor-pointer ${
                       picked
-                        ? "border-[#FF3B6B] bg-[#FF3B6B] text-white"
-                        : "border-white/10 bg-[#12121A] text-[#9494A8]"
+                        ? "border-[#C8FF2E] bg-[#C8FF2E] text-[#0B0A0F]"
+                        : "border-white/10 bg-[#0B0A0F] text-[#9A96A6]"
                     }`}
                   >
                     {th}
@@ -930,17 +890,26 @@ export const VibeStudioPanel: React.FC<VibeStudioPanelProps> = ({
             </div>
           </div>
 
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#9A96A6] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={generateVideos}
+              disabled={!hasGeminiKey}
+              onChange={(e) => setGenerateVideos(e.target.checked)}
+              className="accent-[#C8FF2E]"
+            />
+            <span>Optional Paid Billing: Generate AI Video Clips</span>
+          </label>
+
           <button
             type="submit"
             disabled={creating}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] py-3.5 text-sm font-extrabold text-white shadow-lg disabled:opacity-50 cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#C8FF2E] py-3.5 text-sm font-black text-[#0B0A0F] hover:bg-[#D8FF63] disabled:opacity-50 cursor-pointer"
           >
             <Sparkles className="h-4 w-4" />
             {creating
-              ? "Writing Script & Synthesizing Gemini TTS..."
-              : hasGeminiKey
-                ? "Launch New VibeDrama Show ($0 Free Tier)"
-                : "Launch New VibeDrama Show ($0 Studio)"}
+              ? "Writing Season & Synthesizing Gemini TTS..."
+              : "Greenlight Series ($0 Free Tier)"}
           </button>
         </form>
       )}

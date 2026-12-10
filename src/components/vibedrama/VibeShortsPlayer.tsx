@@ -3,14 +3,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
-  ChevronDown,
   ChevronLeft,
-  ChevronRight,
   Clapperboard,
-  Coins,
+  Flame,
+  GitBranch,
   Heart,
   Layers,
-  Lock,
   Pause,
   Play,
   Share2,
@@ -19,7 +17,12 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import type { CharacterDTO, EpisodeDTO, SeriesDTO } from "@/types/studio";
+import type {
+  CharacterDTO,
+  EpisodeDTO,
+  RelationshipDTO,
+  SeriesDTO,
+} from "@/types/studio";
 import { CinematicArtCanvas } from "@/components/CinematicArtCanvas";
 import {
   computeEpisodeTimeline,
@@ -29,38 +32,49 @@ import {
 
 const GEMINI_TTS_VOICES = ["Zephyr", "Puck", "Kore", "Fenrir"] as const;
 
+export interface CanonChoiceRecord {
+  id: string;
+  seriesId: string;
+  seriesTitle: string;
+  episodeNumber: number;
+  choiceLabel: string;
+  consequenceSummary: string;
+  trustDelta: number;
+  timestamp: string;
+}
+
 interface VibeShortsPlayerProps {
   series: SeriesDTO;
   episodeNumber: number;
   isLiked: boolean;
   isSaved: boolean;
-  coins: number;
-  hasVibePass: boolean;
-  unlockedKeys: string[];
   voiceEnabled: boolean;
   onToggleVoice: () => void;
   onToggleLike: (seriesId: string) => void;
   onToggleSave: (seriesId: string) => void;
   onSelectEpisodeNumber: (epNum: number) => void;
-  onUnlockEpisode: (
+  onGenerateNextEpisode: (seriesId: string, epNum: number) => Promise<boolean>;
+  onApplyBranchChoice: (
     seriesId: string,
-    epNum: number,
-    cost: number
-  ) => Promise<boolean>;
-  onEarnAdCoins: () => void;
-  onOpenVibePass: () => void;
+    rel: RelationshipDTO | null,
+    choice: {
+      episodeNumber: number;
+      label: string;
+      consequenceSummary: string;
+      trustDelta: number;
+      nextStatus: RelationshipDTO["status"];
+    }
+  ) => void;
   onOpenInStudio: () => void;
   onSceneMediaUpdated: (
     seriesId: string,
     sceneId: string,
     patch: { videoUrl?: string | null; audioUrl?: string | null }
   ) => void;
-  onBackDiscover: () => void;
+  onBackHome: () => void;
   onNextSeries: () => void;
   onToast: (msg: string) => void;
 }
-
-const UNLOCK_COST = 30;
 
 function formatCompact(n: number): string {
   if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
@@ -72,20 +86,16 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
   episodeNumber,
   isLiked,
   isSaved,
-  coins,
-  hasVibePass,
-  unlockedKeys,
   voiceEnabled,
   onToggleVoice,
   onToggleLike,
   onToggleSave,
   onSelectEpisodeNumber,
-  onUnlockEpisode,
-  onEarnAdCoins,
-  onOpenVibePass,
+  onGenerateNextEpisode,
+  onApplyBranchChoice,
   onOpenInStudio,
   onSceneMediaUpdated,
-  onBackDiscover,
+  onBackHome,
   onNextSeries,
   onToast,
 }) => {
@@ -103,9 +113,9 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
 
   const [playing, setPlaying] = useState(true);
   const [frame, setFrame] = useState(0);
-  const [showDrawer, setShowDrawer] = useState(false);
-  const [lockedPromptEp, setLockedPromptEp] = useState<number | null>(null);
-  const [unlocking, setUnlocking] = useState(false);
+  const [showEpisodes, setShowEpisodes] = useState(false);
+  const [showChoiceCard, setShowChoiceCard] = useState(false);
+  const [advancingNext, setAdvancingNext] = useState(false);
 
   const lastTickRef = useRef<number>(0);
   const sceneAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -130,20 +140,14 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
   }, [series.characters]);
 
   const stopSceneAudio = () => {
-    if (sceneAudioRef.current) {
-      sceneAudioRef.current.pause();
-    }
-  };
-
-  const isEpUnlocked = (epNum: number) => {
-    if (epNum <= 5 || hasVibePass) return true;
-    return unlockedKeys.includes(`${series.id}:${epNum}`);
+    if (sceneAudioRef.current) sceneAudioRef.current.pause();
   };
 
   useEffect(() => {
     stopSceneAudio();
     lastAudioSceneIdRef.current = null;
     setFrame(0);
+    setShowChoiceCard(false);
     setPlaying(true);
     return () => stopSceneAudio();
   }, [series.id, episodeNumber]);
@@ -158,19 +162,10 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
       lastTickRef.current = now;
       setFrame((prev) => {
         const next = prev + dt * VIDEO_FPS;
-        if (next >= timeline.totalFrames) {
-          const nextNum = episodeNumber + 1;
-          if (nextNum <= series.totalEpisodes) {
-            if (isEpUnlocked(nextNum)) {
-              setTimeout(() => onSelectEpisodeNumber(nextNum), 120);
-            } else {
-              setPlaying(false);
-              setLockedPromptEp(nextNum);
-            }
-          } else {
-            setPlaying(false);
-          }
-          return timeline.totalFrames - 1;
+        if (next >= timeline.outroStartFrame) {
+          setPlaying(false);
+          setShowChoiceCard(true);
+          return timeline.outroStartFrame;
         }
         return next;
       });
@@ -179,21 +174,11 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    playing,
-    timeline,
-    episodeNumber,
-    series.id,
-    series.totalEpisodes,
-    hasVibePass,
-    unlockedKeys,
-  ]);
+  }, [playing, timeline]);
 
   const safeFrame = timeline
     ? Math.min(timeline.totalFrames - 1, Math.max(0, Math.floor(frame)))
     : 0;
-  const isOutro = timeline ? safeFrame >= timeline.outroStartFrame : false;
   const activeSceneSlot = timeline
     ? timeline.scenes.find(
         (s) => safeFrame >= s.startFrame && safeFrame < s.endFrame
@@ -201,8 +186,7 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
     : null;
   const currentScene = activeSceneSlot?.scene ?? null;
 
-  // Gemini 2.5 Flash Preview TTS playback (zero Web Speech API).
-  // Automatically paused/muted whenever a scene has an MP4 video clip playing.
+  // Sync Gemini 2.5 Flash Preview TTS WAV playback (muted automatically when an MP4 clip plays)
   useEffect(() => {
     const audioEl = sceneAudioRef.current;
     if (!audioEl) return;
@@ -210,7 +194,7 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
     if (
       !playing ||
       !voiceEnabled ||
-      isOutro ||
+      showChoiceCard ||
       !currentScene ||
       currentScene.videoUrl
     ) {
@@ -247,14 +231,8 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
           (line.characterId ? charVoiceMap.get(line.characterId) : undefined) ??
           charVoiceMap.get(speaker.toLowerCase()) ??
           GEMINI_TTS_VOICES[idx % GEMINI_TTS_VOICES.length];
-        return {
-          speaker,
-          voiceName,
-          emotion: line.emotion,
-          text: line.text,
-        };
+        return { speaker, voiceName, emotion: line.emotion, text: line.text };
       });
-
       fetch("/api/scenes/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -277,7 +255,7 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
   }, [
     playing,
     voiceEnabled,
-    isOutro,
+    showChoiceCard,
     currentScene?.id,
     currentScene?.videoUrl,
     currentScene?.audioUrl,
@@ -331,592 +309,672 @@ export const VibeShortsPlayer: React.FC<VibeShortsPlayerProps> = ({
     speakerSlot = 0;
   }
 
-  const totalProgressPct = (safeFrame / Math.max(1, timeline.totalFrames)) * 100;
+  // Find live relationship between the two featured characters (or primary relationship)
+  const activeRel =
+    series.relationships.find(
+      (r) =>
+        featuredChars.length >= 2 &&
+        ((r.fromCharId === featuredChars[0].id &&
+          r.toCharId === featuredChars[1].id) ||
+          (r.fromCharId === featuredChars[1].id &&
+            r.toCharId === featuredChars[0].id))
+    ) ??
+    series.relationships[0] ??
+    null;
 
-  const handleEpisodeClick = (epNum: number) => {
-    if (isEpUnlocked(epNum)) {
-      setShowDrawer(false);
-      setLockedPromptEp(null);
-      onSelectEpisodeNumber(epNum);
-    } else {
-      setPlaying(false);
-      stopSceneAudio();
-      setLockedPromptEp(epNum);
-    }
-  };
+  const leadA = featuredChars[0]?.name.split(" ")[0] ?? "Lead";
+  const leadB = featuredChars[1]?.name.split(" ")[0] ?? "Rival";
 
-  const handleConfirmUnlock = async () => {
-    if (!lockedPromptEp) return;
-    if (!hasVibePass && coins < UNLOCK_COST) {
-      onToast("Need 30 Vibe Coins — claim daily rewards in Pass tab!");
+  const choices = [
+    {
+      key: "escalate",
+      badge: "ESCALATE · TRUST -30",
+      label: `Expose ${leadB} in front of everyone`,
+      detail: `${leadA} drops the proof publicly—fracturing the friend group permanently.`,
+      trustDelta: -30,
+      nextStatus: "FEUDING" as const,
+      color: "border-[#FF4D3D]/50 bg-[#FF4D3D]/15 text-[#FFB4AC]",
+    },
+    {
+      key: "confront",
+      badge: "CONFRONT · TRUST +20",
+      label: `Meet ${leadB} alone after fifth period`,
+      detail: `${leadA} holds the leak back for 24 hours to hear the real reason behind it.`,
+      trustDelta: 20,
+      nextStatus: "COMPLICATED" as const,
+      color: "border-[#C8FF2E]/50 bg-[#C8FF2E]/12 text-[#E4FF8E]",
+    },
+  ];
+
+  const handleChooseBranch = async (choice: (typeof choices)[number]) => {
+    stopSceneAudio();
+    onApplyBranchChoice(series.id, activeRel, {
+      episodeNumber,
+      label: choice.label,
+      consequenceSummary: choice.detail,
+      trustDelta: choice.trustDelta,
+      nextStatus: choice.nextStatus,
+    });
+
+    const nextEpNum = episodeNumber + 1;
+    const exists = series.episodes.some((e) => e.episodeNumber === nextEpNum);
+    if (exists) {
+      setShowChoiceCard(false);
+      onSelectEpisodeNumber(nextEpNum);
       return;
     }
-    setUnlocking(true);
+
+    setAdvancingNext(true);
     try {
-      const ok = await onUnlockEpisode(
-        series.id,
-        lockedPromptEp,
-        hasVibePass ? 0 : UNLOCK_COST
-      );
+      const ok = await onGenerateNextEpisode(series.id, nextEpNum);
       if (ok) {
-        const epToPlay = lockedPromptEp;
-        setLockedPromptEp(null);
-        setShowDrawer(false);
-        onSelectEpisodeNumber(epToPlay);
+        setShowChoiceCard(false);
+        onSelectEpisodeNumber(nextEpNum);
       }
     } finally {
-      setUnlocking(false);
+      setAdvancingNext(false);
     }
   };
 
   const handleScrub = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const targetFrame = Math.floor(ratio * timeline.totalFrames);
+    const targetFrame = Math.floor(ratio * timeline.outroStartFrame);
     stopSceneAudio();
     lastAudioSceneIdRef.current = null;
+    setShowChoiceCard(false);
     setFrame(targetFrame);
   };
 
+  const totalProgressPct =
+    (safeFrame / Math.max(1, timeline.outroStartFrame)) * 100;
+
   return (
-    <div className="relative w-full h-dvh bg-[#06060A] overflow-hidden select-none">
+    <div className="w-full max-w-6xl mx-auto lg:py-6 lg:px-6 pb-20 lg:pb-8 grid lg:grid-cols-[410px_1fr] gap-6 items-start">
       <audio ref={sceneAudioRef} playsInline className="hidden" />
 
-      {/* Tap stage to pause/play */}
-      <div
-        onClick={() => {
-          setPlaying((p) => {
-            if (p) stopSceneAudio();
-            return !p;
-          });
-        }}
-        className="absolute inset-0 cursor-pointer"
-      >
-        {isOutro ? (
-          <div className="w-full h-full bg-[#07070B] flex flex-col items-center justify-center text-center px-8 pb-24 space-y-4">
-            <span className="font-mono-code text-[11px] uppercase tracking-[0.3em] text-[#FF3B6B] font-bold">
-              NEXT ON VIBEDRAMA
-            </span>
-            <h2 className="font-serif-drama text-3xl font-bold text-white leading-tight">
-              {series.title}
-            </h2>
-            <div className="h-0.5 w-20 bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6]" />
-            <p className="text-xs text-white/75 max-w-[300px] leading-relaxed">
-              {episode.nextEpisodeTease || episode.cliffhanger}
-            </p>
-            {episodeNumber < series.totalEpisodes && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleEpisodeClick(episodeNumber + 1);
+      {/* LEFT / MAIN: 9:16 VERTICAL INTERACTIVE STAGE */}
+      <div className="relative w-full h-[calc(100dvh-64px)] lg:h-[740px] lg:rounded-3xl overflow-hidden bg-[#06060A] lg:border lg:border-white/12 shadow-[0_24px_80px_rgba(0,0,0,0.8)] select-none">
+        <div
+          onClick={() => {
+            if (showChoiceCard) return;
+            setPlaying((p) => {
+              if (p) stopSceneAudio();
+              return !p;
+            });
+          }}
+          className="absolute inset-0 cursor-pointer"
+        >
+          {sc.videoUrl ? (
+            <div className="relative w-full h-full bg-black">
+              <video
+                key={sc.videoUrl}
+                src={sc.videoUrl}
+                autoPlay={playing && !showChoiceCard}
+                muted={!voiceEnabled}
+                loop
+                playsInline
+                ref={(el) => {
+                  if (!el) return;
+                  el.muted = !voiceEnabled;
+                  if (playing && !showChoiceCard) el.play().catch(() => {});
+                  else el.pause();
                 }}
-                className="mt-2 inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-5 py-2.5 text-xs font-extrabold text-white shadow-lg cursor-pointer"
-              >
-                {isEpUnlocked(episodeNumber + 1) ? (
-                  <>Watch Episode {episodeNumber + 1} →</>
-                ) : (
-                  <>
-                    <Lock className="h-3.5 w-3.5" /> Unlock Episode{" "}
-                    {episodeNumber + 1} ({UNLOCK_COST} Coins)
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            {sc.videoUrl ? (
-              <div className="relative w-full h-full bg-black">
-                <video
-                  key={sc.videoUrl}
-                  src={sc.videoUrl}
-                  autoPlay={playing}
-                  muted={!voiceEnabled}
-                  loop
-                  playsInline
-                  ref={(el) => {
-                    if (!el) return;
-                    el.muted = !voiceEnabled;
-                    if (playing) el.play().catch(() => {});
-                    else el.pause();
-                  }}
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent via-55% to-black/92 pointer-events-none" />
-              </div>
-            ) : activeLine?.characterId &&
-              charMap.get(activeLine.characterId)?.portraitUrl ? (
-              <div className="relative w-full h-full overflow-hidden bg-black">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={charMap.get(activeLine.characterId)!.portraitUrl!}
-                  alt={activeLine.speakerLabel}
-                  style={{
-                    transform: `scale(${(1.02 + sceneProgress * 0.08).toFixed(3)})`,
-                  }}
-                  className="w-full h-full object-cover transition-transform duration-100"
-                />
-                <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent via-55% to-black/92 pointer-events-none" />
-              </div>
-            ) : (
-              <CinematicArtCanvas
-                variant="scene"
-                posterTheme={series.posterTheme}
-                locationKey={sc.locationKey}
-                mood={sc.mood}
-                cameraMotion={sc.cameraMotion}
-                emotion={activeLine?.emotion ?? "TENSE"}
-                progress={sceneProgress}
-                timeSec={safeFrame / VIDEO_FPS}
-                speakerSlot={speakerSlot}
-                duoShot={featuredChars.length >= 2}
-                isTalking={playing && !isOutro && Boolean(activeLine)}
-                featuredCharacters={featuredChars}
+                className="w-full h-full object-cover"
               />
-            )}
-
-            {sc.locationKey === "GROUP_CHAT" && (
-              <div className="absolute inset-x-5 top-28 z-10 space-y-2.5 pointer-events-none">
-                <div className="inline-flex items-center gap-2 rounded-full bg-black/75 border border-[#FF3B6B]/40 px-3 py-1 backdrop-blur-md">
-                  <span className="h-2 w-2 rounded-full bg-[#FF3B6B] animate-pulse" />
-                  <span className="font-mono-code text-[10px] font-bold tracking-wider text-white">
-                    LIVE THREAD · 214 READING
-                  </span>
-                </div>
-                {activeSceneSlot.lineSlots
-                  .filter((ls) => safeFrame >= ls.startFrame - 5)
-                  .map((ls) => (
-                    <div
-                      key={ls.line.id}
-                      className="rounded-2xl border border-[#8B5CF6]/45 bg-[#0F0F19]/92 backdrop-blur-md p-3.5 shadow-2xl max-w-[88%]"
-                    >
-                      <div className="font-mono-code text-[10px] font-bold text-[#FF3B6B] mb-1">
-                        {ls.line.speakerLabel}
-                      </div>
-                      <p className="text-[13px] font-semibold text-white leading-snug">
-                        {ls.line.text}
-                      </p>
-                    </div>
-                  ))}
-              </div>
-            )}
-
-            {!playing && (
-              <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/25 pointer-events-none">
-                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-black/70 border border-white/20 backdrop-blur-md text-white">
-                  <Play className="h-7 w-7 fill-current ml-1" />
-                </div>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      {/* Top Overlay Header */}
-      <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between px-3.5 pt-3.5 pb-6 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none">
-        <div className="flex items-center gap-2 pointer-events-auto">
-          <button
-            type="button"
-            onClick={onBackDiscover}
-            aria-label="Back to Discover"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-white cursor-pointer"
-          >
-            <ChevronLeft className="h-5 w-5" />
-          </button>
-          <div className="rounded-full bg-black/55 backdrop-blur-md border border-white/10 px-3 py-1">
-            <div className="font-mono-code text-[10px] font-semibold tracking-wider text-white/90 uppercase">
-              {sc.locationTag}
+              <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent via-55% to-black/92 pointer-events-none" />
             </div>
-          </div>
+          ) : (
+            <CinematicArtCanvas
+              variant="scene"
+              posterTheme={series.posterTheme}
+              locationKey={sc.locationKey}
+              mood={sc.mood}
+              cameraMotion={sc.cameraMotion}
+              emotion={activeLine?.emotion ?? "TENSE"}
+              progress={sceneProgress}
+              timeSec={safeFrame / VIDEO_FPS}
+              speakerSlot={speakerSlot}
+              duoShot={featuredChars.length >= 2}
+              isTalking={playing && !showChoiceCard && Boolean(activeLine)}
+              featuredCharacters={featuredChars}
+            />
+          )}
+
+          {/* Viral Group Chat Overlay */}
+          {sc.locationKey === "GROUP_CHAT" && !showChoiceCard && (
+            <div className="absolute inset-x-5 top-28 z-10 space-y-2.5 pointer-events-none">
+              <div className="inline-flex items-center gap-2 rounded-full bg-black/80 border border-[#C8FF2E]/40 px-3 py-1 backdrop-blur-md">
+                <span className="h-2 w-2 rounded-full bg-[#FF4D3D] animate-pulse" />
+                <span className="font-mono-code text-[10px] font-bold tracking-wider text-[#F7F5F0]">
+                  LEAKED THREAD · LIVE
+                </span>
+              </div>
+              {activeSceneSlot.lineSlots
+                .filter((ls) => safeFrame >= ls.startFrame - 5)
+                .map((ls) => (
+                  <div
+                    key={ls.line.id}
+                    className="rounded-2xl border border-white/15 bg-[#0E0D15]/92 backdrop-blur-md p-3.5 shadow-2xl max-w-[88%]"
+                  >
+                    <div className="font-mono-code text-[10px] font-bold text-[#C8FF2E] mb-1">
+                      {ls.line.speakerLabel}
+                    </div>
+                    <p className="text-[13px] font-semibold text-[#F7F5F0] leading-snug">
+                      {ls.line.text}
+                    </p>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {!playing && !showChoiceCard && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/25 pointer-events-none">
+              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#0B0A0F]/80 border border-[#C8FF2E]/50 text-[#C8FF2E]">
+                <Play className="h-7 w-7 fill-current ml-1" />
+              </div>
+            </div>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={onNextSeries}
-          className="pointer-events-auto rounded-full bg-black/55 backdrop-blur-md border border-[#FF3B6B]/40 px-3 py-1 text-[11px] font-semibold text-[#FF7A9C] cursor-pointer"
-        >
-          Next Show →
-        </button>
-      </div>
-
-      {/* Right-Side Floating Action Rail */}
-      <div className="absolute right-2.5 bottom-44 z-20 flex flex-col items-center gap-3">
-        <button
-          type="button"
-          onClick={() => onToggleLike(series.id)}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span
-            className={`flex h-11 w-11 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 transition ${
-              isLiked ? "text-[#FF3B6B]" : "text-white"
-            }`}
-          >
-            <Heart className={`h-5 w-5 ${isLiked ? "fill-current" : ""}`} />
-          </span>
-          <span className="text-[11px] font-semibold text-white drop-shadow">
-            {formatCompact(series.likesCount + (isLiked ? 1 : 0))}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onToggleSave(series.id)}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span
-            className={`flex h-11 w-11 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 transition ${
-              isSaved ? "text-[#C084FC]" : "text-white"
-            }`}
-          >
-            <Bookmark className={`h-5 w-5 ${isSaved ? "fill-current" : ""}`} />
-          </span>
-          <span className="text-[11px] font-semibold text-white drop-shadow">
-            {isSaved ? "Saved" : "Library"}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowDrawer(true)}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-white">
-            <Layers className="h-5 w-5" />
-          </span>
-          <span className="text-[11px] font-semibold text-white drop-shadow">
-            EP {episodeNumber}/{series.totalEpisodes}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setPlaying(false);
-            stopSceneAudio();
-            onOpenInStudio();
-          }}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-[#FF3B6B]/85 to-[#8B5CF6]/85 backdrop-blur-md border border-white/25 text-white shadow-lg">
-            <Clapperboard className="h-5 w-5" />
-          </span>
-          <span className="text-[11px] font-bold text-[#FF7A9C] drop-shadow">
-            Studio
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            if (navigator.clipboard) {
-              navigator.clipboard.writeText(
-                `Watching "${series.title}" EP ${episodeNumber} on VibeDrama!`
-              );
-            }
-            onToast("Copied VibeDrama episode link!");
-          }}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-white">
-            <Share2 className="h-4 w-4" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            if (voiceEnabled) stopSceneAudio();
-            onToggleVoice();
-          }}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span
-            className={`flex h-10 w-10 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 ${
-              voiceEnabled ? "text-[#22D3EE]" : "text-white/60"
-            }`}
-          >
-            {voiceEnabled ? (
-              <Volume2 className="h-4 w-4" />
-            ) : (
-              <VolumeX className="h-4 w-4" />
-            )}
-          </span>
-        </button>
-      </div>
-
-      {/* Synced Karaoke Captions + Series Meta */}
-      <div className="absolute inset-x-0 bottom-16 z-20 px-4 pr-16 pb-3 pointer-events-none space-y-3">
-        {!isOutro && activeLine && (
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span className="rounded bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
-                {activeLine.speakerLabel}
-              </span>
-              <span className="font-mono-code text-[10px] uppercase text-white/75">
-                {activeLine.emotion}
-              </span>
-              {sc.videoUrl ? (
-                <span className="rounded bg-[#10B981]/20 border border-[#10B981]/40 px-1.5 py-0.5 font-mono-code text-[9px] font-bold text-[#6EE7B7]">
-                  MP4 CLIP
-                </span>
-              ) : sc.audioUrl ? (
-                <span className="rounded bg-[#22D3EE]/20 border border-[#22D3EE]/40 px-1.5 py-0.5 font-mono-code text-[9px] font-bold text-[#67E8F9]">
-                  GEMINI TTS
-                </span>
-              ) : null}
-            </div>
-
-            <div className="rounded-xl bg-[#0B0B14]/78 backdrop-blur-md border border-white/10 px-3.5 py-2.5 shadow-2xl">
-              <p className="text-[15px] font-bold leading-snug tracking-tight flex flex-wrap gap-x-1 gap-y-0.5">
-                {words.map((word, wIdx) => {
-                  const isCurrent = wIdx === activeWordIdx;
-                  const isSpoken = wIdx < activeWordIdx;
-                  return (
-                    <span
-                      key={`${activeLine.id}-${wIdx}`}
-                      className={
-                        isCurrent
-                          ? "bg-[#FF3B6B] text-white px-1 rounded font-extrabold"
-                          : isSpoken
-                            ? "text-white"
-                            : "text-white/55"
-                      }
-                    >
-                      {word}
-                    </span>
-                  );
-                })}
-              </p>
-            </div>
-          </div>
-        )}
-
-        <div className="pointer-events-auto space-y-1.5">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[15px] font-extrabold text-white drop-shadow truncate">
-              {series.title}
-            </h2>
-            <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white/90">
-              {series.genreLabel}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
+        {/* Top HUD: Back + Scene Tag + Live Cast Tension Pill */}
+        <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between gap-2 px-3.5 pt-3.5 pb-6 bg-gradient-to-b from-black/85 via-black/40 to-transparent pointer-events-none">
+          <div className="flex items-center gap-2 pointer-events-auto min-w-0">
             <button
               type="button"
-              onClick={() => setShowDrawer(true)}
-              className="inline-flex items-center gap-1 rounded-full bg-white/15 backdrop-blur-md px-3 py-1 text-xs font-bold text-white hover:bg-white/25 cursor-pointer"
+              onClick={onBackHome}
+              aria-label="Back to Now Airing"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white cursor-pointer"
             >
-              <span>
-                EP {episodeNumber} / {series.totalEpisodes}
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <div className="rounded-full bg-black/60 backdrop-blur-md border border-white/10 px-3 py-1 truncate">
+              <span className="font-mono-code text-[10px] font-semibold tracking-wider text-white/90 uppercase">
+                {sc.locationTag}
               </span>
-              <ChevronDown className="h-3.5 w-3.5 text-[#FF3B6B]" />
+            </div>
+          </div>
+
+          {activeRel && (
+            <div className="pointer-events-auto shrink-0 inline-flex items-center gap-1.5 rounded-full bg-black/65 backdrop-blur-md border border-[#FF4D3D]/45 px-2.5 py-1 text-[10px] font-bold text-[#FFB4AC]">
+              <Flame className="h-3 w-3 text-[#FF4D3D]" />
+              <span>
+                Trust {activeRel.trustScore > 0 ? `+${activeRel.trustScore}` : activeRel.trustScore}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Right Floating Stage Rail */}
+        {!showChoiceCard && (
+          <div className="absolute right-2.5 bottom-40 z-20 flex flex-col items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onToggleLike(series.id)}
+              className="flex flex-col items-center gap-0.5 cursor-pointer"
+            >
+              <span
+                className={`flex h-10 w-10 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 ${
+                  isLiked ? "text-[#FF4D3D]" : "text-white"
+                }`}
+              >
+                <Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />
+              </span>
+              <span className="text-[10px] font-bold text-white drop-shadow">
+                {formatCompact(series.likesCount + (isLiked ? 1 : 0))}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSave(series.id)}
+              className="flex flex-col items-center gap-0.5 cursor-pointer"
+            >
+              <span
+                className={`flex h-10 w-10 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 ${
+                  isSaved ? "text-[#C8FF2E]" : "text-white"
+                }`}
+              >
+                <Bookmark
+                  className={`h-4 w-4 ${isSaved ? "fill-current" : ""}`}
+                />
+              </span>
+              <span className="text-[10px] font-bold text-white drop-shadow">
+                {isSaved ? "Saved" : "Save"}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                setPlaying((p) => {
-                  if (p) stopSceneAudio();
-                  return !p;
-                });
+                setPlaying(false);
+                stopSceneAudio();
+                setShowChoiceCard(true);
               }}
-              className="inline-flex items-center gap-1 rounded-full bg-black/60 border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-white/90 cursor-pointer"
+              className="flex flex-col items-center gap-0.5 cursor-pointer"
             >
-              {playing ? (
-                <Pause className="h-3 w-3" />
-              ) : (
-                <Play className="h-3 w-3 fill-current" />
-              )}
-              <span className="font-mono-code text-[10px]">
-                {formatTimecode(safeFrame)}
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#C8FF2E] text-[#0B0A0F] shadow-lg">
+                <GitBranch className="h-4 w-4" />
+              </span>
+              <span className="text-[10px] font-extrabold text-[#C8FF2E] drop-shadow">
+                Decide
               </span>
             </button>
 
-            {episodeNumber < series.totalEpisodes && (
-              <button
-                type="button"
-                onClick={() => handleEpisodeClick(episodeNumber + 1)}
-                className="inline-flex items-center gap-0.5 rounded-full bg-[#FF3B6B]/20 border border-[#FF3B6B]/40 px-2.5 py-1 text-[11px] font-bold text-[#FF7A9C] cursor-pointer"
-              >
-                Next EP <ChevronRight className="h-3 w-3" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowEpisodes(true)}
+              className="flex flex-col items-center gap-0.5 cursor-pointer lg:hidden"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white">
+                <Layers className="h-4 w-4" />
+              </span>
+              <span className="text-[10px] font-bold text-white drop-shadow">
+                EP {episodeNumber}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPlaying(false);
+                stopSceneAudio();
+                onOpenInStudio();
+              }}
+              className="flex flex-col items-center gap-0.5 cursor-pointer"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white">
+                <Clapperboard className="h-4 w-4" />
+              </span>
+              <span className="text-[10px] font-bold text-white/90 drop-shadow">
+                Room
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (voiceEnabled) stopSceneAudio();
+                onToggleVoice();
+              }}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 cursor-pointer"
+            >
+              {voiceEnabled ? (
+                <Volume2 className="h-4 w-4 text-[#C8FF2E]" />
+              ) : (
+                <VolumeX className="h-4 w-4 text-white/55" />
+              )}
+            </button>
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* Bottom Scrubber */}
-      <div
-        onClick={handleScrub}
-        title="Scrub episode"
-        className="absolute bottom-[62px] inset-x-0 z-30 h-3 flex items-end cursor-pointer"
-      >
-        <div className="w-full h-1 bg-white/20">
-          <div
-            className="h-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] transition-all duration-75"
-            style={{ width: `${totalProgressPct}%` }}
-          />
-        </div>
-      </div>
+        {/* Synced Karaoke Captions & Bottom Controls */}
+        {!showChoiceCard && (
+          <div className="absolute inset-x-0 bottom-3 z-20 px-4 pr-14 pointer-events-none space-y-2.5">
+            {activeLine && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="rounded bg-[#C8FF2E] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-[#0B0A0F]">
+                    {activeLine.speakerLabel}
+                  </span>
+                  <span className="font-mono-code text-[10px] uppercase text-white/75">
+                    {activeLine.emotion}
+                  </span>
+                  {sc.videoUrl ? (
+                    <span className="rounded bg-[#10B981]/20 border border-[#10B981]/40 px-1.5 py-0.5 font-mono-code text-[9px] font-bold text-[#6EE7B7]">
+                      MP4 CLIP
+                    </span>
+                  ) : sc.audioUrl ? (
+                    <span className="rounded bg-[#C8FF2E]/20 border border-[#C8FF2E]/40 px-1.5 py-0.5 font-mono-code text-[9px] font-bold text-[#C8FF2E]">
+                      GEMINI TTS
+                    </span>
+                  ) : null}
+                </div>
 
-      {/* Episode Drawer */}
-      {showDrawer && (
-        <div
-          onClick={() => setShowDrawer(false)}
-          className="fixed inset-0 z-40 bg-black/75 flex items-end justify-center"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[460px] rounded-t-3xl bg-[#12121A] border-t border-white/10 p-5 pb-8 space-y-4 max-h-[75dvh] flex flex-col"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-extrabold text-white">
-                  {series.title}
-                </h3>
-                <p className="text-xs text-[#9494A8] mt-0.5">
-                  {series.genreLabel} · {series.totalEpisodes} Episodes · EP 1–5 Free
-                </p>
+                <div className="rounded-xl bg-[#0B0A0F]/80 backdrop-blur-md border border-white/12 px-3.5 py-2.5 shadow-2xl">
+                  <p className="text-[14.5px] font-bold leading-snug tracking-tight flex flex-wrap gap-x-1 gap-y-0.5">
+                    {words.map((word, wIdx) => {
+                      const isCurrent = wIdx === activeWordIdx;
+                      const isSpoken = wIdx < activeWordIdx;
+                      return (
+                        <span
+                          key={`${activeLine.id}-${wIdx}`}
+                          className={
+                            isCurrent
+                              ? "bg-[#C8FF2E] text-[#0B0A0F] px-1 rounded font-extrabold"
+                              : isSpoken
+                                ? "text-[#F7F5F0]"
+                                : "text-white/50"
+                          }
+                        >
+                          {word}
+                        </span>
+                      );
+                    })}
+                  </p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowDrawer(false)}
-                className="rounded-full bg-white/10 p-1.5 text-white/80 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+            )}
 
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-white/75 leading-relaxed flex-1">
-                {series.tagline}
-              </p>
+            <div className="pointer-events-auto flex items-center justify-between gap-2 pt-0.5">
+              <div className="min-w-0">
+                <h2 className="text-sm font-extrabold text-[#F7F5F0] truncate">
+                  {series.title}
+                </h2>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <span className="font-mono-code text-[10px] text-[#C8FF2E] font-bold">
+                    EP {episodeNumber}: {episode.title}
+                  </span>
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
-                  setShowDrawer(false);
+                  setPlaying((p) => {
+                    if (p) stopSceneAudio();
+                    return !p;
+                  });
+                }}
+                className="shrink-0 inline-flex items-center gap-1 rounded-full bg-black/65 border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+              >
+                {playing ? (
+                  <Pause className="h-3 w-3" />
+                ) : (
+                  <Play className="h-3 w-3 fill-current" />
+                )}
+                <span className="font-mono-code text-[10px]">
+                  {formatTimecode(safeFrame)}
+                </span>
+              </button>
+            </div>
+
+            {/* Scrubber */}
+            <div
+              onClick={handleScrub}
+              className="pointer-events-auto h-2.5 flex items-center cursor-pointer"
+            >
+              <div className="w-full h-1 rounded-full bg-white/20 overflow-hidden">
+                <div
+                  className="h-full bg-[#C8FF2E] transition-all duration-75"
+                  style={{ width: `${totalProgressPct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SIGNATURE UNIQUE OVERLAY: INTERACTIVE CLIFFHANGER CONSEQUENCE CHOICE */}
+        {showChoiceCard && (
+          <div className="absolute inset-0 z-30 bg-[#0B0A0F]/92 backdrop-blur-md p-5 flex flex-col justify-center space-y-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#C8FF2E]/15 border border-[#C8FF2E]/40 px-3 py-1 font-mono-code text-[10px] font-bold uppercase tracking-widest text-[#C8FF2E]">
+                <GitBranch className="h-3.5 w-3.5" />
+                EPISODE {episodeNumber} CLIFFHANGER · YOUR CALL
+              </div>
+              <h3 className="font-serif-drama text-2xl font-bold text-[#F7F5F0] leading-tight">
+                What happens next is permanent.
+              </h3>
+              <p className="text-xs text-[#A5A1B2] leading-relaxed">
+                {episode.cliffhanger || episode.nextEpisodeTease}
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              {choices.map((ch) => (
+                <button
+                  key={ch.key}
+                  type="button"
+                  disabled={advancingNext}
+                  onClick={() => handleChooseBranch(ch)}
+                  className={`w-full text-left rounded-2xl border p-3.5 space-y-1 transition hover:scale-[1.01] cursor-pointer disabled:opacity-50 ${ch.color}`}
+                >
+                  <div className="font-mono-code text-[10px] font-extrabold uppercase tracking-wider">
+                    {ch.badge}
+                  </div>
+                  <div className="text-sm font-extrabold text-[#F7F5F0]">
+                    {advancingNext ? "Writing Episode Fallout..." : ch.label}
+                  </div>
+                  <p className="text-[11px] text-white/75 leading-snug">
+                    {ch.detail}
+                  </p>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowChoiceCard(false);
+                  setFrame(0);
+                  setPlaying(true);
+                }}
+                className="text-xs font-bold text-[#9A96A6] hover:text-white cursor-pointer"
+              >
+                ↺ Replay Episode {episodeNumber}
+              </button>
+              <button
+                type="button"
+                onClick={onNextSeries}
+                className="text-xs font-bold text-[#C8FF2E] cursor-pointer"
+              >
+                Switch Series →
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* RIGHT PANE (DESKTOP) — LIVE STORYBOARD, SCENE JUMP & CONSEQUENCE HUD */}
+      <div className="hidden lg:flex flex-col gap-4">
+        <div className="rounded-3xl border border-white/10 bg-[#14131B] p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <span className="font-mono-code text-[10px] font-bold uppercase tracking-widest text-[#C8FF2E]">
+                NOW PLAYING · {series.genreLabel}
+              </span>
+              <h1 className="font-serif-drama text-2xl font-bold text-[#F7F5F0] mt-1">
+                {series.title}
+              </h1>
+              <p className="text-xs text-[#A5A1B2] mt-1 leading-relaxed">
+                {series.tagline}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (navigator.clipboard) {
+                    navigator.clipboard.writeText(
+                      `Directing "${series.title}" EP ${episodeNumber} on VibeDrama`
+                    );
+                  }
+                  onToast("Copied VibeDrama episode link!");
+                }}
+                className="rounded-full border border-white/15 bg-white/5 p-2 text-white/80 hover:text-white cursor-pointer"
+                title="Share"
+              >
+                <Share2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setPlaying(false);
                   stopSceneAudio();
                   onOpenInStudio();
                 }}
-                className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#C8FF2E] px-4 py-2 text-xs font-extrabold text-[#0B0A0F] cursor-pointer"
               >
                 <Clapperboard className="h-3.5 w-3.5" />
-                Open in Studio
+                Open Writers&apos; Room
               </button>
             </div>
+          </div>
 
-            <div className="grid grid-cols-5 gap-2 overflow-y-auto pr-1 py-1">
-              {Array.from({ length: series.totalEpisodes }).map((_, idx) => {
-                const num = idx + 1;
-                const unlocked = isEpUnlocked(num);
-                const active = num === episodeNumber;
+          {/* Season Episode Strip — Zero Paywalls */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-bold text-[#9A96A6]">
+              <span>SEASON EPISODES (ALL UNLOCKED)</span>
+              <span className="font-mono-code text-[#C8FF2E]">
+                {series.episodes.length} WRITTEN
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {series.episodes.map((ep) => {
+                const active = ep.episodeNumber === episodeNumber;
                 return (
                   <button
-                    key={num}
+                    key={ep.id}
                     type="button"
-                    onClick={() => handleEpisodeClick(num)}
-                    className={`relative flex flex-col items-center justify-center rounded-xl py-3 text-xs font-bold border transition cursor-pointer ${
+                    onClick={() => onSelectEpisodeNumber(ep.episodeNumber)}
+                    className={`rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
                       active
-                        ? "border-[#FF3B6B] bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] text-white"
-                        : unlocked
-                          ? "border-white/10 bg-[#1B1B27] text-white hover:border-white/30"
-                          : "border-white/5 bg-[#14141E] text-white/50 hover:border-[#FF3B6B]/40"
+                        ? "border-[#C8FF2E] bg-[#C8FF2E]/15 text-[#F7F5F0]"
+                        : "border-white/10 bg-[#0B0A0F] text-[#A5A1B2] hover:border-white/25"
                     }`}
                   >
-                    <span>{num}</span>
-                    {!unlocked && (
-                      <Lock className="h-2.5 w-2.5 text-[#FF3B6B] absolute top-1.5 right-1.5" />
-                    )}
-                    {active && (
-                      <span className="text-[8px] font-black uppercase mt-0.5">
-                        LIVE
-                      </span>
-                    )}
+                    <div className="font-mono-code text-[10px] font-bold text-[#C8FF2E]">
+                      EP {ep.episodeNumber}
+                    </div>
+                    <div className="text-xs font-bold truncate max-w-[130px]">
+                      {ep.title}
+                    </div>
                   </button>
                 );
               })}
+              <button
+                type="button"
+                disabled={advancingNext}
+                onClick={async () => {
+                  setAdvancingNext(true);
+                  const nextNum = series.episodes.length + 1;
+                  const ok = await onGenerateNextEpisode(series.id, nextNum);
+                  setAdvancingNext(false);
+                  if (ok) onSelectEpisodeNumber(nextNum);
+                }}
+                className="rounded-xl border border-dashed border-[#C8FF2E]/40 bg-[#C8FF2E]/5 px-3.5 py-2 text-xs font-bold text-[#C8FF2E] hover:bg-[#C8FF2E]/15 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5 inline mr-1" />
+                {advancingNext ? "Writing..." : `+ Write EP ${series.episodes.length + 1}`}
+              </button>
             </div>
           </div>
         </div>
-      )}
 
-      {/* Coin Unlock Modal */}
-      {lockedPromptEp !== null && (
+        {/* Live Scene Breakdown & Jump List */}
+        <div className="rounded-3xl border border-white/10 bg-[#14131B] p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#9A96A6]">
+              Live Scene Breakdown · Click to Jump
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setPlaying(false);
+                stopSceneAudio();
+                setShowChoiceCard(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-[#C8FF2E]/40 bg-[#C8FF2E]/10 px-3 py-1 text-[11px] font-bold text-[#C8FF2E] cursor-pointer"
+            >
+              <GitBranch className="h-3 w-3" />
+              Trigger Cliffhanger Choice
+            </button>
+          </div>
+          <div className="space-y-2">
+            {timeline.scenes.map((slot) => {
+              const active = slot.scene.id === sc.id && !showChoiceCard;
+              return (
+                <button
+                  key={slot.scene.id}
+                  type="button"
+                  onClick={() => {
+                    stopSceneAudio();
+                    lastAudioSceneIdRef.current = null;
+                    setShowChoiceCard(false);
+                    setFrame(slot.startFrame + 1);
+                    setPlaying(true);
+                  }}
+                  className={`w-full text-left rounded-2xl border p-3 transition cursor-pointer flex items-start justify-between gap-3 ${
+                    active
+                      ? "border-[#C8FF2E] bg-[#C8FF2E]/10"
+                      : "border-white/[0.07] bg-[#0B0A0F] hover:border-white/20"
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono-code text-[10px] font-bold text-[#C8FF2E]">
+                        SC {slot.scene.sceneOrder}
+                      </span>
+                      <span className="font-mono-code text-[10px] text-[#9A96A6] uppercase">
+                        {slot.scene.locationTag}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#F7F5F0]/85 line-clamp-1">
+                      {slot.scene.lines[0]?.speakerLabel}: &ldquo;
+                      {slot.scene.lines[0]?.text}&rdquo;
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-mono-code text-[10px] text-[#9A96A6]">
+                    {slot.scene.videoUrl ? "MP4" : `${slot.scene.durationSeconds}s`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile Episodes Drawer (Zero Paywalls!) */}
+      {showEpisodes && (
         <div
-          onClick={() => setLockedPromptEp(null)}
-          className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-4"
+          onClick={() => setShowEpisodes(false)}
+          className="fixed inset-0 z-40 bg-black/75 flex items-end justify-center lg:hidden"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[380px] rounded-3xl bg-[#12121A] border border-[#FF3B6B]/35 p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-md rounded-t-3xl bg-[#14131B] border-t border-white/10 p-5 pb-8 space-y-4 max-h-[75dvh] flex flex-col"
           >
             <div className="flex items-start justify-between">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B6B]/15 px-3 py-1 text-[11px] font-bold text-[#FF7A9C]">
-                <Lock className="h-3.5 w-3.5" />
-                EPISODE {lockedPromptEp} LOCKED
+              <div>
+                <h3 className="text-base font-extrabold text-[#F7F5F0]">
+                  {series.title}
+                </h3>
+                <p className="text-xs text-[#9A96A6]">
+                  All episodes unlocked · Choices shape the next chapter
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setLockedPromptEp(null)}
-                className="rounded-full bg-white/10 p-1 text-white/70 cursor-pointer"
+                onClick={() => setShowEpisodes(false)}
+                className="rounded-full bg-white/10 p-1.5 text-white cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            <div>
-              <h3 className="text-lg font-extrabold text-white">
-                Unlock Episode {lockedPromptEp}
-              </h3>
-              <p className="text-xs text-[#9494A8] mt-1 leading-relaxed">
-                Continue{" "}
-                <span className="text-white font-semibold">{series.title}</span>{" "}
-                with serialized consequences carried directly from Episode{" "}
-                {lockedPromptEp - 1}.
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between rounded-xl bg-[#0B0B11] border border-white/10 px-4 py-3 text-xs">
-              <span className="text-[#9494A8]">Vibe Coin Balance</span>
-              <span className="inline-flex items-center gap-1.5 font-extrabold text-[#FF7A9C] text-sm">
-                <Coins className="h-4 w-4" /> {coins} Coins
-              </span>
-            </div>
-
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                disabled={unlocking}
-                onClick={handleConfirmUnlock}
-                className="w-full rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] py-3 text-sm font-extrabold text-white transition disabled:opacity-50 cursor-pointer"
-              >
-                {unlocking
-                  ? `Unlocking EP ${lockedPromptEp}...`
-                  : `Unlock Episode ${lockedPromptEp} · ${UNLOCK_COST} Coins`}
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 overflow-y-auto">
+              {series.episodes.map((ep) => (
                 <button
-                  type="button"
-                  onClick={onEarnAdCoins}
-                  className="rounded-full border border-white/15 bg-white/5 py-2.5 text-xs font-bold text-white hover:bg-white/10 cursor-pointer"
-                >
-                  Sponsor (+40 Coins)
-                </button>
-                <button
+                  key={ep.id}
                   type="button"
                   onClick={() => {
-                    setLockedPromptEp(null);
-                    onOpenVibePass();
+                    setShowEpisodes(false);
+                    onSelectEpisodeNumber(ep.episodeNumber);
                   }}
-                  className="inline-flex items-center justify-center gap-1 rounded-full border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 py-2.5 text-xs font-bold text-[#C084FC] cursor-pointer"
+                  className={`rounded-xl border p-3 text-left cursor-pointer ${
+                    ep.episodeNumber === episodeNumber
+                      ? "border-[#C8FF2E] bg-[#C8FF2E]/15 text-white"
+                      : "border-white/10 bg-[#0B0A0F] text-[#A5A1B2]"
+                  }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5" /> VibePass
+                  <div className="font-mono-code text-[10px] font-bold text-[#C8FF2E]">
+                    EPISODE {ep.episodeNumber}
+                  </div>
+                  <div className="text-xs font-bold truncate mt-0.5">
+                    {ep.title}
+                  </div>
                 </button>
-              </div>
+              ))}
             </div>
           </div>
         </div>

@@ -3,16 +3,13 @@
 import React, { useCallback, useMemo, useState } from "react";
 import {
   Bookmark,
-  Check,
   Clapperboard,
-  Coins,
-  Compass,
   Flame,
+  GitBranch,
   Play,
   Plus,
+  Radio,
   Search,
-  Sparkles,
-  Tv,
   Volume2,
   VolumeX,
   X,
@@ -20,64 +17,49 @@ import {
 import type { EpisodeDTO, RelationshipDTO, SeriesDTO } from "@/types/studio";
 import { CinematicArtCanvas } from "@/components/CinematicArtCanvas";
 import { VibeLogo } from "./VibeLogo";
-import { VibeShortsPlayer } from "./VibeShortsPlayer";
+import { VibeShortsPlayer, type CanonChoiceRecord } from "./VibeShortsPlayer";
 import { VibeStudioPanel } from "./VibeStudioPanel";
 
-type VibeTab = "discover" | "watch" | "studio" | "library" | "pass";
+type VibeTab = "airing" | "stage" | "room" | "saved";
 
 interface VibeDramaAppProps {
   initialCatalog: SeriesDTO[];
 }
 
-const VIBE_FILTERS = [
-  { id: "Trending", label: "Trending" },
-  { id: "Scandals", label: "Campus Scandals" },
-  { id: "Family Secrets", label: "Family Secrets" },
-  { id: "School & Campus", label: "High Stakes" },
-  { id: "Exclusive", label: "Originals" },
-  { id: "New", label: "Just Dropped" },
+const MOOD_FILTERS = [
+  { id: "All", label: "All Series" },
+  { id: "Scandals", label: "Hallway Fallout" },
+  { id: "Family Secrets", label: "Family Pressure" },
+  { id: "School & Campus", label: "Campus Lines" },
+  { id: "Exclusive", label: "After Hours" },
+  { id: "New", label: "Fresh Pilots" },
 ] as const;
-
-const DAILY_REWARDS = [
-  { day: 1, coins: 50 },
-  { day: 2, coins: 60 },
-  { day: 3, coins: 75 },
-  { day: 4, coins: 80 },
-  { day: 5, coins: 100 },
-  { day: 6, coins: 120 },
-  { day: 7, coins: 200 },
-];
 
 export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
   initialCatalog,
 }) => {
   const [catalog, setCatalog] = useState<SeriesDTO[]>(initialCatalog);
-  const [activeTab, setActiveTab] = useState<VibeTab>("discover");
+  const [activeTab, setActiveTab] = useState<VibeTab>("airing");
   const [studioSubTab, setStudioSubTab] = useState<"script" | "cast" | "create">(
     "script"
   );
-  const [activeFilter, setActiveFilter] = useState<string>("Trending");
+  const [activeFilter, setActiveFilter] = useState<string>("All");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Active series & episode shared across Watch + Studio
+  // Active series & episode shared across Stage + Writers' Room
   const [activeSeriesId, setActiveSeriesId] = useState<string>(
     initialCatalog[0]?.id ?? ""
   );
   const [activeEpisodeNum, setActiveEpisodeNum] = useState<number>(1);
 
-  // User wallet, library & preferences
-  const [coins, setCoins] = useState<number>(120);
-  const [hasVibePass, setHasVibePass] = useState<boolean>(false);
+  // Unique VibeDrama Canon State (zero coins / zero paywalls!)
   const [likedIds, setLikedIds] = useState<string[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>(() =>
     initialCatalog.slice(0, 3).map((s) => s.id)
   );
-  const [unlockedKeys, setUnlockedKeys] = useState<string[]>([]);
-  const [claimedDays, setClaimedDays] = useState<number[]>([]);
-  const [adClaiming, setAdClaiming] = useState<boolean>(false);
+  const [canonChoices, setCanonChoices] = useState<CanonChoiceRecord[]>([]);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
-  const [showPassModal, setShowPassModal] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -98,8 +80,7 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return catalog.filter((s) => {
       const catOk =
-        activeFilter === "Trending" ||
-        s.categories.includes(activeFilter as never);
+        activeFilter === "All" || s.categories.includes(activeFilter as never);
       const qOk =
         !q ||
         s.title.toLowerCase().includes(q) ||
@@ -114,13 +95,13 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
     [catalog, savedIds]
   );
 
-  const openInWatch = (seriesId: string, epNum = 1) => {
+  const openOnStage = (seriesId: string, epNum = 1) => {
     setActiveSeriesId(seriesId);
     setActiveEpisodeNum(epNum);
-    setActiveTab("watch");
+    setActiveTab("stage");
   };
 
-  const openInStudio = (
+  const openWritersRoom = (
     seriesId: string,
     sub: "script" | "cast" | "create" = "script",
     epNum = 1
@@ -128,7 +109,7 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
     setActiveSeriesId(seriesId);
     setActiveEpisodeNum(epNum);
     setStudioSubTab(sub);
-    setActiveTab("studio");
+    setActiveTab("room");
   };
 
   const handleToggleLike = (seriesId: string) => {
@@ -142,15 +123,14 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
   const handleToggleSave = (seriesId: string) => {
     setSavedIds((prev) => {
       const exists = prev.includes(seriesId);
-      showToast(exists ? "Removed from Library" : "Saved to VibeDrama Library");
+      showToast(exists ? "Removed from Saved Shelf" : "Added to Saved Shelf");
       return exists ? prev.filter((id) => id !== seriesId) : [...prev, seriesId];
     });
   };
 
-  const handleUnlockEpisode = async (
+  const handleGenerateNextEpisode = async (
     seriesId: string,
-    epNum: number,
-    cost: number
+    epNum: number
   ): Promise<boolean> => {
     try {
       const res = await fetch(`/api/series/${seriesId}/episodes/unlock`, {
@@ -159,42 +139,91 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
         body: JSON.stringify({ episodeNumber: epNum }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unlock failed");
-
+      if (!res.ok) throw new Error(data.error || "Failed to write episode");
       setCatalog((prev) =>
         prev.map((s) => (s.id === seriesId ? data.series : s))
       );
-      if (cost > 0) setCoins((c) => Math.max(0, c - cost));
-      setUnlockedKeys((prev) =>
-        prev.includes(`${seriesId}:${epNum}`)
-          ? prev
-          : [...prev, `${seriesId}:${epNum}`]
-      );
-      showToast(`Unlocked Episode ${epNum}!`);
+      showToast(`Episode ${epNum} written with carried-over consequences!`);
       return true;
     } catch {
-      showToast("Could not unlock episode right now.");
+      showToast("Could not generate the next episode right now.");
       return false;
     }
   };
 
-  const handleEarnAdCoins = () => {
-    if (adClaiming) return;
-    setAdClaiming(true);
-    showToast("Playing sponsor clip...");
-    setTimeout(() => {
-      setCoins((c) => c + 40);
-      setAdClaiming(false);
-      showToast("+40 Vibe Coins added!");
-    }, 1100);
-  };
+  const handleApplyBranchChoice = useCallback(
+    (
+      seriesId: string,
+      rel: RelationshipDTO | null,
+      choice: {
+        episodeNumber: number;
+        label: string;
+        consequenceSummary: string;
+        trustDelta: number;
+        nextStatus: RelationshipDTO["status"];
+      }
+    ) => {
+      const targetSeries = catalog.find((s) => s.id === seriesId);
+      setCanonChoices((prev) => [
+        {
+          id: `choice-${Date.now()}`,
+          seriesId,
+          seriesTitle: targetSeries?.title ?? "Series",
+          episodeNumber: choice.episodeNumber,
+          choiceLabel: choice.label,
+          consequenceSummary: choice.consequenceSummary,
+          trustDelta: choice.trustDelta,
+          timestamp: new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        },
+        ...prev,
+      ]);
 
-  const handleClaimDay = (day: number, reward: number) => {
-    if (claimedDays.includes(day)) return;
-    setClaimedDays((prev) => [...prev, day]);
-    setCoins((c) => c + reward);
-    showToast(`Day ${day} Streak: +${reward} Vibe Coins!`);
-  };
+      if (rel) {
+        const nextTrust = Math.max(
+          -100,
+          Math.min(100, rel.trustScore + choice.trustDelta)
+        );
+        setCatalog((prev) =>
+          prev.map((s) =>
+            s.id !== seriesId
+              ? s
+              : {
+                  ...s,
+                  relationships: s.relationships.map((r) =>
+                    r.id === rel.id
+                      ? {
+                          ...r,
+                          trustScore: nextTrust,
+                          status: choice.nextStatus,
+                          historyNote: choice.consequenceSummary,
+                        }
+                      : r
+                  ),
+                }
+          )
+        );
+        fetch(`/api/relationships/${rel.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            trustScore: nextTrust,
+            status: choice.nextStatus,
+            historyNote: choice.consequenceSummary,
+          }),
+        }).catch(() => {});
+      }
+
+      showToast(
+        `Canon Locked: ${choice.label} (Trust ${
+          choice.trustDelta >= 0 ? `+${choice.trustDelta}` : choice.trustDelta
+        })`
+      );
+    },
+    [catalog, showToast]
+  );
 
   const handleSceneMediaUpdated = useCallback(
     (
@@ -261,7 +290,6 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
     created: SeriesDTO,
     report?: {
       mode?: string;
-      generatedVideoCount?: number;
       generatedAudioCount?: number;
     }
   ) => {
@@ -269,14 +297,12 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
     setSavedIds((prev) => [created.id, ...prev]);
     setActiveSeriesId(created.id);
     setActiveEpisodeNum(1);
-    setActiveTab("watch");
-    if (report?.mode === "google_genai") {
-      showToast(
-        `Premiere Live: "${created.title}" (${report.generatedAudioCount ?? 0} Gemini TTS scenes)!`
-      );
-    } else {
-      showToast(`Premiere Live: "${created.title}" ($0 VibeDrama Studio)!`);
-    }
+    setActiveTab("stage");
+    showToast(
+      report?.mode === "google_genai"
+        ? `Pilot Live: "${created.title}" (${report.generatedAudioCount ?? 0} Gemini TTS scenes)!`
+        : `Pilot Live: "${created.title}" ($0 Writers' Room)!`
+    );
   };
 
   const handleNextSeries = () => {
@@ -290,70 +316,264 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
   };
 
   return (
-    <div className="min-h-dvh w-full bg-[#040407] flex justify-center">
-      {/* Sleek Mobile-First VibeDrama App Shell */}
-      <div className="relative w-full max-w-[460px] min-h-dvh bg-[#07070B] text-white shadow-[0_0_90px_rgba(139,92,246,0.16)] sm:border-x sm:border-white/[0.07] flex flex-col">
-        {/* ======================== TAB 1: DISCOVER (ORIGINAL VIBEDRAMA HOME) ======================== */}
-        {activeTab === "discover" && (
-          <div className="flex-1 pb-24">
-            {/* Top Bar */}
-            <header className="sticky top-0 z-30 bg-[#07070B]/92 backdrop-blur-lg border-b border-white/[0.05]">
-              <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5">
-                <VibeLogo />
+    <div className="min-h-dvh w-full bg-[#0B0A0F] text-[#F7F5F0] flex flex-col">
+      {/* ======================== ORIGINAL RESPONSIVE TOP EDITORIAL NAV ======================== */}
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0B0A0F]/92 backdrop-blur-xl">
+        <div className="max-w-6xl mx-auto px-4 lg:px-6 h-15 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setActiveTab("airing")}
+              className="cursor-pointer focus:outline-none"
+            >
+              <VibeLogo />
+            </button>
 
-                <div className="flex items-center gap-2">
+            {/* Desktop Primary Navigation (4 Unique Pillars — Zero Rewards/Coins) */}
+            <nav className="hidden md:flex items-center gap-1">
+              {(
+                [
+                  { id: "airing", label: "Now Airing" },
+                  { id: "stage", label: "Interactive Stage" },
+                  { id: "room", label: "Writers' Room" },
+                  { id: "saved", label: "Canon & Saved" },
+                ] as Array<{ id: VibeTab; label: string }>
+              ).map((nav) => {
+                const active = activeTab === nav.id;
+                return (
                   <button
+                    key={nav.id}
                     type="button"
-                    onClick={() => openInStudio(activeSeries.id, "create", 1)}
-                    className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-3 py-1.5 text-[11px] font-extrabold text-white shadow-[0_0_16px_rgba(255,59,107,0.3)] cursor-pointer"
+                    onClick={() => setActiveTab(nav.id)}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      active
+                        ? "bg-[#C8FF2E] text-[#0B0A0F]"
+                        : "text-[#9A96A6] hover:text-white"
+                    }`}
                   >
-                    <Plus className="h-3.5 w-3.5 stroke-[3]" />
-                    Create Show
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-label="Search shows"
-                    onClick={() => {
-                      setSearchOpen((v) => !v);
-                      if (searchOpen) setSearchQuery("");
-                    }}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-[#12121A] border border-white/10 text-white/90 hover:bg-[#1B1B27] cursor-pointer"
-                  >
-                    {searchOpen ? (
-                      <X className="h-4 w-4" />
-                    ) : (
-                      <Search className="h-4 w-4" />
+                    {nav.label}
+                    {nav.id === "saved" && canonChoices.length > 0 && (
+                      <span className="ml-1.5 rounded-full bg-black/25 px-1.5 py-0.2 text-[10px]">
+                        {canonChoices.length}
+                      </span>
                     )}
                   </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setVoiceEnabled((v) => !v)}
+              title="Toggle Gemini 2.5 Flash TTS Voice Acting"
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                voiceEnabled
+                  ? "border-[#C8FF2E]/40 bg-[#C8FF2E]/10 text-[#C8FF2E]"
+                  : "border-white/10 bg-[#14131B] text-[#9A96A6]"
+              }`}
+            >
+              {voiceEnabled ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span>Gemini TTS</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openWritersRoom(activeSeries.id, "create", 1)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#C8FF2E] px-3.5 py-1.5 text-xs font-black text-[#0B0A0F] hover:bg-[#D8FF63] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5 stroke-[3]" />
+              <span>Pitch Series</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Search"
+              onClick={() => {
+                setActiveTab("airing");
+                setSearchOpen((v) => !v);
+                if (searchOpen) setSearchQuery("");
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#14131B] border border-white/10 text-white/90 hover:bg-[#1D1B27] cursor-pointer"
+            >
+              {searchOpen ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <Search className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* ======================== VIEW 1: NOW AIRING (ORIGINAL EDITORIAL HOME) ======================== */}
+      {activeTab === "airing" && (
+        <main className="w-full max-w-6xl mx-auto px-4 lg:px-6 pt-5 pb-28 lg:pb-14 space-y-8">
+          {searchOpen && (
+            <input
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search series, themes, characters, or secrets..."
+              className="w-full rounded-2xl border border-white/15 bg-[#14131B] px-4 py-3 text-sm text-white placeholder:text-[#9A96A6] focus:border-[#C8FF2E] focus:outline-none"
+            />
+          )}
+
+          {/* Asymmetric Editorial Premiere Stage */}
+          {spotlightSeries && !searchQuery && activeFilter === "All" && (
+            <section className="grid lg:grid-cols-[1.35fr_0.95fr] gap-5 items-stretch">
+              {/* Left: Live Illustrated Feature Card */}
+              <div className="relative rounded-3xl overflow-hidden border border-white/12 bg-[#14131B] min-h-[320px] sm:min-h-[360px] flex flex-col justify-end">
+                <div className="absolute inset-0">
+                  <CinematicArtCanvas
+                    variant="scene"
+                    posterTheme={spotlightSeries.posterTheme}
+                    locationKey="HALLWAY"
+                    mood="FLUORESCENT_TENSE"
+                    cameraMotion="HANDHELD_PUSH"
+                    emotion="TENSE"
+                    progress={0.42}
+                    timeSec={2.4}
+                    speakerSlot={0}
+                    duoShot={true}
+                    isTalking={false}
+                    featuredCharacters={spotlightSeries.characters.slice(0, 2)}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#0B0A0F] via-[#0B0A0F]/60 to-transparent" />
+                </div>
+
+                <div className="relative z-10 p-5 sm:p-7 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#C8FF2E] px-2.5 py-0.5 font-mono-code text-[10px] font-black uppercase text-[#0B0A0F]">
+                      <Radio className="h-3 w-3" /> INTERACTIVE PREMIERE
+                    </span>
+                    <span className="rounded-full border border-white/15 bg-black/50 px-2.5 py-0.5 text-[11px] font-semibold text-white/85">
+                      {spotlightSeries.genreLabel}
+                    </span>
+                    <span className="font-mono-code text-[11px] text-[#C8FF2E]">
+                      100% FREE · NO COIN WALLS
+                    </span>
+                  </div>
+
+                  <div>
+                    <h1 className="font-serif-drama text-3xl sm:text-4xl font-bold text-[#F7F5F0] leading-[1.08]">
+                      {spotlightSeries.title}
+                    </h1>
+                    <p className="text-xs sm:text-sm text-[#D4D1DD] max-w-xl mt-2 leading-relaxed">
+                      {spotlightSeries.tagline}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => openOnStage(spotlightSeries.id, 1)}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#C8FF2E] px-5 py-2.5 text-xs font-black text-[#0B0A0F] hover:bg-[#D8FF63] cursor-pointer"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      Watch &amp; Decide EP 1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openWritersRoom(spotlightSeries.id, "cast", 1)
+                      }
+                      className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/50 backdrop-blur-md px-4 py-2.5 text-xs font-bold text-[#F7F5F0] hover:bg-white/10 cursor-pointer"
+                    >
+                      <GitBranch className="h-3.5 w-3.5 text-[#C8FF2E]" />
+                      Inspect Tension Web
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {searchOpen && (
-                <div className="px-4 pb-2.5">
-                  <input
-                    autoFocus
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search dramas, betrayal, campus, cast..."
-                    className="w-full rounded-full border border-white/15 bg-[#12121A] px-4 py-2 text-xs text-white placeholder:text-[#9494A8] focus:border-[#FF3B6B] focus:outline-none"
-                  />
-                </div>
-              )}
+              {/* Right: Live Universe Consequence Pulse */}
+              <div className="rounded-3xl border border-white/10 bg-[#14131B] p-5 flex flex-col justify-between gap-4">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono-code text-[10px] font-bold uppercase tracking-widest text-[#FF4D3D] flex items-center gap-1.5">
+                      <Flame className="h-3.5 w-3.5" />
+                      ACTIVE STORY FALLOUT
+                    </span>
+                    <span className="font-mono-code text-[10px] text-[#9A96A6]">
+                      CHOICES ARE PERMANENT
+                    </span>
+                  </div>
 
-              {/* Vibe Filter Pills */}
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 pb-3">
-                {VIBE_FILTERS.map((flt) => {
+                  <div className="space-y-2.5">
+                    {spotlightSeries.relationships.slice(0, 3).map((rel) => (
+                      <div
+                        key={rel.id}
+                        className="rounded-2xl border border-white/[0.07] bg-[#0B0A0F] p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-xs font-extrabold">
+                          <span>
+                            {(rel.fromCharName ?? "Lead").split(" ")[0]}{" "}
+                            <span className="text-[#C8FF2E]">↔</span>{" "}
+                            {(rel.toCharName ?? "Rival").split(" ")[0]}
+                          </span>
+                          <span
+                            className={`font-mono-code text-[10px] ${
+                              rel.trustScore < 0
+                                ? "text-[#FF4D3D]"
+                                : "text-[#C8FF2E]"
+                            }`}
+                          >
+                            Trust {rel.trustScore > 0 ? `+${rel.trustScore}` : rel.trustScore} ·{" "}
+                            {rel.status.replace(/_/g, " ")}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#9A96A6] line-clamp-2 leading-snug">
+                          {rel.historyNote}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-[#C8FF2E]/25 bg-[#C8FF2E]/[0.07] p-3.5 flex items-center justify-between gap-3">
+                  <div className="text-xs">
+                    <div className="font-extrabold text-[#F7F5F0]">
+                      Bring Your Own Clips or Voice with Gemini TTS
+                    </div>
+                    <div className="text-[11px] text-[#A5A1B2] mt-0.5">
+                      Upload free MP4s per scene or run $0 Free Tier voice acting.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openWritersRoom(spotlightSeries.id, "script", 1)
+                    }
+                    className="shrink-0 rounded-full bg-[#C8FF2E] px-3 py-1.5 text-[11px] font-black text-[#0B0A0F] cursor-pointer"
+                  >
+                    Open Room
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Drama Mood Filter Strip */}
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {MOOD_FILTERS.map((flt) => {
                   const active = activeFilter === flt.id;
                   return (
                     <button
                       key={flt.id}
                       type="button"
                       onClick={() => setActiveFilter(flt.id)}
-                      className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      className={`shrink-0 rounded-full px-4 py-1.5 text-xs font-bold border transition cursor-pointer ${
                         active
-                          ? "bg-white text-[#07070B] shadow-sm"
-                          : "bg-[#12121A] text-[#9494A8] border border-white/[0.06] hover:text-white"
+                          ? "border-[#C8FF2E] bg-[#C8FF2E] text-[#0B0A0F]"
+                          : "border-white/10 bg-[#14131B] text-[#9A96A6] hover:text-white"
                       }`}
                     >
                       {flt.label}
@@ -361,540 +581,293 @@ export const VibeDramaApp: React.FC<VibeDramaAppProps> = ({
                   );
                 })}
               </div>
-            </header>
+              <span className="font-mono-code text-[11px] text-[#9A96A6]">
+                {filteredCatalog.length} INTERACTIVE SERIES
+              </span>
+            </div>
 
-            <main className="px-4 pt-3.5 space-y-5">
-              {/* Original Featured Premiere Spotlight Card */}
-              {spotlightSeries && !searchQuery && activeFilter === "Trending" && (
-                <section className="relative rounded-3xl overflow-hidden border border-white/10 bg-[#12121A] shadow-2xl">
-                  <div className="relative h-[225px] w-full overflow-hidden">
+            {/* Original Anthology Series Cards (Not a BlinkDrama 3-col EP32 clone) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {filteredCatalog.map((series) => (
+                <article
+                  key={series.id}
+                  className="group rounded-3xl overflow-hidden border border-white/10 bg-[#14131B] hover:border-[#C8FF2E]/40 transition flex flex-col"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openOnStage(series.id, 1)}
+                    className="relative h-52 w-full overflow-hidden text-left cursor-pointer"
+                  >
                     <CinematicArtCanvas
                       variant="scene"
-                      posterTheme={spotlightSeries.posterTheme}
-                      locationKey="HALLWAY"
+                      posterTheme={series.posterTheme}
+                      locationKey={
+                        series.episodes[0]?.scenes[0]?.locationKey || "HALLWAY"
+                      }
                       mood="FLUORESCENT_TENSE"
                       cameraMotion="HANDHELD_PUSH"
                       emotion="TENSE"
-                      progress={0.4}
-                      timeSec={2.2}
+                      progress={0.35}
+                      timeSec={1.8}
                       speakerSlot={0}
                       duoShot={true}
                       isTalking={false}
-                      featuredCharacters={spotlightSeries.characters.slice(0, 2)}
+                      featuredCharacters={series.characters.slice(0, 2)}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#0B0B12] via-[#0B0B12]/45 to-transparent" />
-                    <div className="absolute top-3 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/65 backdrop-blur-md border border-[#FF3B6B]/45 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#FF7A9C]">
-                      <Flame className="h-3 w-3 text-[#FF3B6B]" />
-                      TONIGHT&apos;S PREMIERE
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#14131B] via-black/25 to-transparent" />
+                    <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                      <span className="rounded-full bg-black/70 border border-white/15 px-2.5 py-0.5 text-[10px] font-bold text-[#F7F5F0]">
+                        {series.genreLabel}
+                      </span>
                     </div>
-                    <div className="absolute top-3 right-3 rounded-full bg-black/65 backdrop-blur-md border border-white/15 px-2.5 py-1 font-mono-code text-[10px] font-bold text-white/90">
-                      {spotlightSeries.totalEpisodes} EPS
+                    <div className="absolute top-3 right-3 rounded-full bg-black/70 border border-white/15 px-2.5 py-0.5 font-mono-code text-[10px] font-bold text-[#C8FF2E]">
+                      {series.episodes.length} EPS READY
                     </div>
+                  </button>
 
-                    <div className="absolute inset-x-4 bottom-3.5 space-y-2">
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-[#C084FC]">
-                          {spotlightSeries.genreLabel}
-                        </span>
-                        <h2 className="font-serif-drama text-xl font-bold text-white leading-tight mt-0.5">
-                          {spotlightSeries.title}
-                        </h2>
-                        <p className="text-[11px] text-white/75 line-clamp-2 mt-1">
-                          {spotlightSeries.tagline}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => openInWatch(spotlightSeries.id, 1)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] py-2 text-xs font-extrabold text-white shadow cursor-pointer"
-                        >
-                          <Play className="h-3.5 w-3.5 fill-current" />
-                          Watch EP 1
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openInStudio(spotlightSeries.id, "script", 1)
-                          }
-                          className="inline-flex items-center justify-center gap-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/15 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20 cursor-pointer"
-                        >
-                          <Clapperboard className="h-3.5 w-3.5 text-[#22D3EE]" />
-                          Studio
-                        </button>
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <h3 className="font-serif-drama text-lg font-bold text-[#F7F5F0] leading-snug group-hover:text-[#C8FF2E] transition-colors">
+                        {series.title}
+                      </h3>
+                      <p className="text-xs text-[#9A96A6] line-clamp-2 leading-relaxed">
+                        {series.tagline}
+                      </p>
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {series.characters.slice(0, 3).map((ch) => (
+                          <span
+                            key={ch.id}
+                            className="rounded-md bg-[#0B0A0F] border border-white/[0.07] px-2 py-0.5 text-[10px] font-semibold text-[#D4D1DD]"
+                          >
+                            {ch.name.split(" ")[0]}
+                          </span>
+                        ))}
                       </div>
                     </div>
-                  </div>
-                </section>
-              )}
 
-              {/* Original 2-Column Vertical Drama Grid */}
-              <section className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-extrabold text-white">
-                    {activeFilter === "Trending"
-                      ? "Original Micro-Series"
-                      : activeFilter}
-                  </h3>
-                  <span className="font-mono-code text-[10px] text-[#9494A8]">
-                    {filteredCatalog.length} SHOWS · $0 FREE TIER
-                  </span>
-                </div>
-
-                {filteredCatalog.length === 0 ? (
-                  <div className="rounded-2xl border border-white/[0.07] bg-[#12121A] p-8 text-center space-y-2">
-                    <p className="text-sm font-semibold text-white/80">
-                      No shows matched &ldquo;{searchQuery}&rdquo;
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchQuery("");
-                        setActiveFilter("Trending");
-                      }}
-                      className="text-xs font-bold text-[#FF7A9C] cursor-pointer"
-                    >
-                      Reset Filters
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-3">
-                    {filteredCatalog.map((series) => (
-                      <div
-                        key={series.id}
-                        className="group rounded-2xl overflow-hidden border border-white/[0.08] bg-[#12121A] flex flex-col"
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openOnStage(series.id, 1)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#C8FF2E] py-2 text-xs font-black text-[#0B0A0F] hover:bg-[#D8FF63] cursor-pointer"
                       >
-                        <button
-                          type="button"
-                          onClick={() => openInWatch(series.id, 1)}
-                          className="text-left cursor-pointer focus:outline-none"
-                        >
-                          <CinematicArtCanvas
-                            variant="poster"
-                            posterTheme={series.posterTheme}
-                            posterUrl={series.posterUrl}
-                            title={series.title}
-                            totalEpisodes={series.totalEpisodes}
-                            badgeTag={series.badgeTag}
-                          />
-                        </button>
-                        <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
-                          <div>
-                            <h4 className="text-[12.5px] font-bold leading-snug text-white line-clamp-2 group-hover:text-[#FF7A9C] transition-colors">
-                              {series.title}
-                            </h4>
-                            <p className="text-[10.5px] text-[#9494A8] truncate mt-0.5">
-                              {series.genreLabel} · {series.characters.length}{" "}
-                              Cast
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openInWatch(series.id, 1)}
-                              className="flex-1 inline-flex items-center justify-center gap-1 rounded-full bg-white/10 hover:bg-[#FF3B6B] py-1.5 text-[10.5px] font-bold text-white transition cursor-pointer"
-                            >
-                              <Play className="h-3 w-3 fill-current" />
-                              Watch
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openInStudio(series.id, "script", 1)}
-                              title="Direct in VibeDrama Studio"
-                              className="rounded-full bg-[#1B1B27] border border-white/10 px-2.5 py-1.5 text-[10.5px] font-bold text-[#C084FC] hover:border-[#8B5CF6] cursor-pointer"
-                            >
-                              Edit
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                        Watch &amp; Decide
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openWritersRoom(series.id, "script", 1)}
+                        className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-[#0B0A0F] px-3.5 py-2 text-xs font-bold text-[#F7F5F0] hover:border-[#C8FF2E]/50 cursor-pointer"
+                      >
+                        <Clapperboard className="h-3.5 w-3.5 text-[#C8FF2E]" />
+                        Direct
+                      </button>
+                    </div>
                   </div>
-                )}
-              </section>
-            </main>
-          </div>
-        )}
+                </article>
+              ))}
+            </div>
+          </section>
+        </main>
+      )}
 
-        {/* ======================== TAB 2: WATCH (FULL-SCREEN 9:16 PLAYER) ======================== */}
-        {activeTab === "watch" && activeSeries && (
-          <VibeShortsPlayer
-            series={activeSeries}
-            episodeNumber={activeEpisodeNum}
-            isLiked={likedIds.includes(activeSeries.id)}
-            isSaved={savedIds.includes(activeSeries.id)}
-            coins={coins}
-            hasVibePass={hasVibePass}
-            unlockedKeys={unlockedKeys}
-            voiceEnabled={voiceEnabled}
-            onToggleVoice={() => setVoiceEnabled((v) => !v)}
-            onToggleLike={handleToggleLike}
-            onToggleSave={handleToggleSave}
-            onSelectEpisodeNumber={setActiveEpisodeNum}
-            onUnlockEpisode={handleUnlockEpisode}
-            onEarnAdCoins={handleEarnAdCoins}
-            onOpenVibePass={() => setShowPassModal(true)}
-            onOpenInStudio={() =>
-              openInStudio(activeSeries.id, "script", activeEpisodeNum)
-            }
-            onSceneMediaUpdated={handleSceneMediaUpdated}
-            onBackDiscover={() => setActiveTab("discover")}
-            onNextSeries={handleNextSeries}
-            onToast={showToast}
-          />
-        )}
+      {/* ======================== VIEW 2: INTERACTIVE 9:16 STAGE ======================== */}
+      {activeTab === "stage" && activeSeries && (
+        <VibeShortsPlayer
+          series={activeSeries}
+          episodeNumber={activeEpisodeNum}
+          isLiked={likedIds.includes(activeSeries.id)}
+          isSaved={savedIds.includes(activeSeries.id)}
+          voiceEnabled={voiceEnabled}
+          onToggleVoice={() => setVoiceEnabled((v) => !v)}
+          onToggleLike={handleToggleLike}
+          onToggleSave={handleToggleSave}
+          onSelectEpisodeNumber={setActiveEpisodeNum}
+          onGenerateNextEpisode={handleGenerateNextEpisode}
+          onApplyBranchChoice={handleApplyBranchChoice}
+          onOpenInStudio={() =>
+            openWritersRoom(activeSeries.id, "script", activeEpisodeNum)
+          }
+          onSceneMediaUpdated={handleSceneMediaUpdated}
+          onBackHome={() => setActiveTab("airing")}
+          onNextSeries={handleNextSeries}
+          onToast={showToast}
+        />
+      )}
 
-        {/* ======================== TAB 3: BUILT-IN SHOWRUNNER STUDIO ======================== */}
-        {activeTab === "studio" && activeSeries && (
-          <VibeStudioPanel
-            catalog={catalog}
-            activeSeries={activeSeries}
-            activeEpisodeNum={activeEpisodeNum}
-            initialSubTab={studioSubTab}
-            onSelectSeries={setActiveSeriesId}
-            onSelectEpisodeNum={setActiveEpisodeNum}
-            onWatchEpisode={openInWatch}
-            onSceneMediaUpdated={handleSceneMediaUpdated}
-            onEpisodeUpdated={handleEpisodeUpdated}
-            onRelationshipUpdated={handleRelationshipUpdated}
-            onSeriesCreated={handleSeriesCreated}
-            onToast={showToast}
-          />
-        )}
+      {/* ======================== VIEW 3: WRITERS' ROOM ======================== */}
+      {activeTab === "room" && activeSeries && (
+        <VibeStudioPanel
+          catalog={catalog}
+          activeSeries={activeSeries}
+          activeEpisodeNum={activeEpisodeNum}
+          initialSubTab={studioSubTab}
+          canonChoices={canonChoices}
+          onSelectSeries={setActiveSeriesId}
+          onSelectEpisodeNum={setActiveEpisodeNum}
+          onWatchEpisode={openOnStage}
+          onSceneMediaUpdated={handleSceneMediaUpdated}
+          onEpisodeUpdated={handleEpisodeUpdated}
+          onRelationshipUpdated={handleRelationshipUpdated}
+          onSeriesCreated={handleSeriesCreated}
+          onToast={showToast}
+        />
+      )}
 
-        {/* ======================== TAB 4: LIBRARY ======================== */}
-        {activeTab === "library" && (
-          <div className="flex-1 px-4 pt-5 pb-24 space-y-5">
-            <div className="flex items-center justify-between gap-2">
+      {/* ======================== VIEW 4: CANON & SAVED SHELF ======================== */}
+      {activeTab === "saved" && (
+        <main className="w-full max-w-6xl mx-auto px-4 lg:px-6 pt-6 pb-28 lg:pb-14 grid lg:grid-cols-[1.2fr_0.8fr] gap-6">
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
               <div>
-                <h1 className="text-xl font-extrabold">Your Library</h1>
-                <p className="text-xs text-[#9494A8] mt-0.5">
-                  {savedSeries.length} saved shows · Watch or direct any episode
+                <h1 className="font-serif-drama text-2xl font-bold text-[#F7F5F0]">
+                  Saved Series Shelf
+                </h1>
+                <p className="text-xs text-[#9A96A6]">
+                  {savedSeries.length} shows pinned to your personal slate
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => openInStudio(activeSeries.id, "create", 1)}
-                className="shrink-0 inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-3.5 py-2 text-xs font-extrabold text-white cursor-pointer"
+                onClick={() => openWritersRoom(activeSeries.id, "create", 1)}
+                className="inline-flex items-center gap-1 rounded-full bg-[#C8FF2E] px-3.5 py-2 text-xs font-black text-[#0B0A0F] cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5 stroke-[3]" />
-                New Show
+                Pitch Series
               </button>
             </div>
 
             {savedSeries.length === 0 ? (
-              <div className="rounded-2xl bg-[#12121A] border border-white/[0.08] p-8 text-center space-y-3">
-                <Bookmark className="h-8 w-8 text-[#FF3B6B] mx-auto" />
-                <p className="text-sm font-bold">Your Library is empty</p>
-                <p className="text-xs text-[#9494A8]">
-                  Save shows while watching or create your own original series in Studio.
+              <div className="rounded-2xl border border-white/10 bg-[#14131B] p-8 text-center space-y-2">
+                <p className="text-sm font-bold">No saved series yet</p>
+                <p className="text-xs text-[#9A96A6]">
+                  Bookmark any drama on the Stage or pitch your own in the Writers&apos; Room.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("discover")}
-                  className="rounded-full bg-white/10 px-4 py-2 text-xs font-bold text-white cursor-pointer"
-                >
-                  Explore Discover
-                </button>
               </div>
             ) : (
               <div className="space-y-3">
                 {savedSeries.map((series) => (
                   <div
                     key={series.id}
-                    className="rounded-2xl border border-white/[0.08] bg-[#12121A] p-3 flex items-center gap-3"
+                    className="rounded-2xl border border-white/10 bg-[#14131B] p-4 flex items-center justify-between gap-4"
                   >
-                    <div className="w-16 shrink-0">
-                      <CinematicArtCanvas
-                        variant="poster"
-                        posterTheme={series.posterTheme}
-                        posterUrl={series.posterUrl}
-                        title={series.title}
-                        totalEpisodes={series.totalEpisodes}
-                      />
-                    </div>
-                    <div className="flex-1 min-w-0 space-y-1.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#C084FC]">
-                        {series.genreLabel} · {series.totalEpisodes} EPs
-                      </div>
-                      <h3 className="text-sm font-extrabold text-white truncate">
+                    <div className="min-w-0 space-y-1">
+                      <span className="font-mono-code text-[10px] font-bold uppercase text-[#C8FF2E]">
+                        {series.genreLabel} · {series.episodes.length} EPS
+                      </span>
+                      <h3 className="font-serif-drama text-lg font-bold text-[#F7F5F0] truncate">
                         {series.title}
                       </h3>
-                      <p className="text-[11px] text-[#9494A8] line-clamp-2">
+                      <p className="text-xs text-[#9A96A6] line-clamp-1">
                         {series.tagline}
                       </p>
-                      <div className="flex items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => openInWatch(series.id, 1)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#FF3B6B] px-3 py-1 text-[11px] font-extrabold text-white cursor-pointer"
-                        >
-                          <Play className="h-3 w-3 fill-current" /> Watch
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openInStudio(series.id, "script", 1)}
-                          className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          <Clapperboard className="h-3 w-3 text-[#22D3EE]" />{" "}
-                          Studio
-                        </button>
-                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openOnStage(series.id, 1)}
+                        className="rounded-full bg-[#C8FF2E] px-3.5 py-1.5 text-xs font-black text-[#0B0A0F] cursor-pointer"
+                      >
+                        Watch
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openWritersRoom(series.id, "script", 1)}
+                        className="rounded-full border border-white/15 bg-[#0B0A0F] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                      >
+                        Room
+                      </button>
                     </div>
                   </div>
                 ))}
               </div>
             )}
-          </div>
-        )}
+          </section>
 
-        {/* ======================== TAB 5: VIBEPASS & WALLET ======================== */}
-        {activeTab === "pass" && (
-          <div className="flex-1 px-4 pt-5 pb-24 space-y-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-xl font-extrabold">VibePass &amp; Coins</h1>
-                <p className="text-xs text-[#9494A8] mt-0.5">
-                  Daily streaks, audio settings &amp; $0 Free Tier studio status
-                </p>
-              </div>
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#12121A] border border-[#FF3B6B]/40 px-3 py-1.5 text-xs font-extrabold text-[#FF7A9C]">
-                <Coins className="h-4 w-4" /> {coins}
-              </div>
+          <section className="rounded-3xl border border-white/10 bg-[#14131B] p-5 space-y-4 h-fit">
+            <div className="flex items-center gap-2">
+              <GitBranch className="h-4 w-4 text-[#C8FF2E]" />
+              <h2 className="text-sm font-extrabold uppercase tracking-wider">
+                Canon Decision History ({canonChoices.length})
+              </h2>
             </div>
-
-            {/* VibePass Hero Card */}
-            <div className="rounded-3xl bg-gradient-to-br from-[#2B1024] via-[#17122B] to-[#12121A] border border-[#FF3B6B]/40 p-4 flex items-center justify-between gap-3">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-sm font-extrabold text-white">
-                  <Sparkles className="h-4 w-4 text-[#FF3B6B]" />
-                  {hasVibePass ? "VibePass Active" : "Unlock VibePass"}
-                </div>
-                <p className="text-xs text-white/75 mt-1 leading-relaxed">
-                  {hasVibePass
-                    ? "All episodes EP 1–35 unlocked ad-free across every VibeDrama show."
-                    : "Binge EP 6–35 across all shows ad-free in demo mode."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPassModal(true)}
-                className="shrink-0 rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] px-4 py-2 text-xs font-extrabold text-white cursor-pointer"
-              >
-                {hasVibePass ? "Manage" : "Activate"}
-              </button>
-            </div>
-
-            {/* 7-Day Daily Streak */}
-            <div className="rounded-2xl bg-[#12121A] border border-white/[0.08] p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#FF7A9C] uppercase tracking-wider">
-                  7-Day Check-In Coins
-                </span>
-                <span className="text-[11px] text-[#9494A8]">
-                  {claimedDays.length}/7 Claimed
-                </span>
-              </div>
-              <div className="grid grid-cols-7 gap-1.5">
-                {DAILY_REWARDS.map((item) => {
-                  const claimed = claimedDays.includes(item.day);
-                  return (
-                    <button
-                      key={item.day}
-                      type="button"
-                      onClick={() => handleClaimDay(item.day, item.coins)}
-                      className={`flex flex-col items-center justify-center rounded-xl py-2.5 px-1 border transition cursor-pointer ${
-                        claimed
-                          ? "border-[#FF3B6B]/40 bg-[#FF3B6B]/15 text-[#FF7A9C]"
-                          : "border-white/10 bg-[#0B0B11] text-white/85 hover:border-[#8B5CF6]"
-                      }`}
-                    >
-                      <span className="text-[9px] font-bold opacity-75">
-                        D{item.day}
+            {canonChoices.length === 0 ? (
+              <p className="text-xs text-[#9A96A6] leading-relaxed">
+                Every cliffhanger decision you make in VibeDrama is recorded here and permanently shifts your cast&apos;s trust scores.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {canonChoices.map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="rounded-2xl bg-[#0B0A0F] border border-white/[0.07] p-3.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between font-mono-code text-[10px]">
+                      <span className="text-[#C8FF2E] font-bold">
+                        {ch.seriesTitle} · EP {ch.episodeNumber}
                       </span>
-                      <span className="mt-1 text-[11px] font-extrabold">
-                        {claimed ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          `+${item.coins}`
-                        )}
+                      <span
+                        className={
+                          ch.trustDelta >= 0
+                            ? "text-[#C8FF2E]"
+                            : "text-[#FF4D3D]"
+                        }
+                      >
+                        Trust {ch.trustDelta >= 0 ? `+${ch.trustDelta}` : ch.trustDelta}
                       </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Sponsor Bonus */}
-            <div className="rounded-2xl bg-[#12121A] border border-white/[0.08] p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#8B5CF6]/20 text-[#C084FC]">
-                  <Tv className="h-5 w-5" />
-                </span>
-                <div>
-                  <div className="text-sm font-bold">Watch Teaser Clip</div>
-                  <div className="text-xs text-[#9494A8]">
-                    Earn +40 Vibe Coins instantly
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={adClaiming}
-                onClick={handleEarnAdCoins}
-                className="shrink-0 rounded-full bg-white text-[#07070B] px-3.5 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
-              >
-                {adClaiming ? "..." : "+40"}
-              </button>
-            </div>
-
-            {/* Audio & Free Tier Settings */}
-            <div className="rounded-2xl bg-[#12121A] border border-white/[0.08] divide-y divide-white/[0.06] text-xs">
-              <div className="flex items-center justify-between p-4">
-                <div className="flex items-center gap-2.5">
-                  {voiceEnabled ? (
-                    <Volume2 className="h-4 w-4 text-[#22D3EE]" />
-                  ) : (
-                    <VolumeX className="h-4 w-4 text-[#9494A8]" />
-                  )}
-                  <div>
-                    <div className="font-bold text-white">
-                      Gemini TTS Voice Acting
                     </div>
-                    <div className="text-[11px] text-[#9494A8]">
-                      gemini-2.5-flash-preview-tts (Zephyr, Puck, Kore, Fenrir)
+                    <div className="text-xs font-bold text-[#F7F5F0]">
+                      {ch.choiceLabel}
                     </div>
+                    <p className="text-[11px] text-[#9A96A6]">
+                      {ch.consequenceSummary}
+                    </p>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setVoiceEnabled((v) => !v)}
-                  className={`rounded-full px-3 py-1 font-bold cursor-pointer ${
-                    voiceEnabled
-                      ? "bg-[#22D3EE] text-[#05181C]"
-                      : "bg-white/10 text-white/70"
-                  }`}
-                >
-                  {voiceEnabled ? "ON" : "OFF"}
-                </button>
+                ))}
               </div>
-              <div className="p-4 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-white">
-                    VibeDrama Studio Engine
-                  </span>
-                  <span className="font-mono-code text-[10px] text-[#10B981] font-bold">
-                    $0 FREE TIER
-                  </span>
-                </div>
-                <p className="text-[11px] text-[#9494A8]">
-                  Multi-layer illustrated 9:16 scenes, multi-speaker Gemini TTS,
-                  and per-scene MP4 clip uploads.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
+            )}
+          </section>
+        </main>
+      )}
 
-        {/* ======================== FIXED 5-TAB BOTTOM NAVIGATION BAR ======================== */}
-        <nav className="fixed bottom-0 z-30 w-full max-w-[460px] grid grid-cols-5 border-t border-white/[0.08] bg-[#07070B]/95 backdrop-blur-xl pb-1.5 pt-2">
-          {(
-            [
-              { id: "discover", label: "Discover", icon: Compass },
-              { id: "watch", label: "Watch", icon: Play },
-              { id: "studio", label: "Studio", icon: Clapperboard },
-              { id: "library", label: "Library", icon: Bookmark },
-              { id: "pass", label: "Pass", icon: Sparkles },
-            ] as Array<{
-              id: VibeTab;
-              label: string;
-              icon: React.ComponentType<{ className?: string }>;
-            }>
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 py-0.5 transition cursor-pointer ${
-                  active
-                    ? "text-[#FF3B6B]"
-                    : "text-[#9494A8] hover:text-white"
-                }`}
-              >
-                <Icon
-                  className={`h-5 w-5 ${
-                    active && item.id === "watch" ? "fill-current" : ""
-                  }`}
-                />
-                <span className="text-[10px] font-semibold">{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* VibePass Modal */}
-        {showPassModal && (
-          <div
-            onClick={() => setShowPassModal(false)}
-            className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-4"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[380px] rounded-3xl bg-[#12121A] border border-[#FF3B6B]/40 p-5 space-y-4 shadow-2xl"
+      {/* ======================== MOBILE 4-TAB BOTTOM BAR (ZERO COINS/REWARDS) ======================== */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 border-t border-white/[0.09] bg-[#0B0A0F]/95 backdrop-blur-xl pb-1.5 pt-2">
+        {(
+          [
+            { id: "airing", label: "Airing", icon: Radio },
+            { id: "stage", label: "Stage", icon: Play },
+            { id: "room", label: "Room", icon: Clapperboard },
+            { id: "saved", label: "Canon", icon: Bookmark },
+          ] as Array<{
+            id: VibeTab;
+            label: string;
+            icon: React.ComponentType<{ className?: string }>;
+          }>
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center gap-0.5 py-0.5 cursor-pointer ${
+                active ? "text-[#C8FF2E]" : "text-[#9A96A6]"
+              }`}
             >
-              <div className="flex items-start justify-between">
-                <div className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B6B]/15 px-3 py-1 text-[11px] font-extrabold text-[#FF7A9C]">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  VIBEDRAMA PASS
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowPassModal(false)}
-                  className="rounded-full bg-white/10 p-1 text-white/70 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div>
-                <h3 className="text-xl font-extrabold text-white">
-                  All-Access Micro-Series Pass
-                </h3>
-                <p className="text-xs text-[#9494A8] mt-1 leading-relaxed">
-                  Unlock Episodes 6–35 across all {catalog.length} VibeDrama
-                  originals instantly in demo mode.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !hasVibePass;
-                  setHasVibePass(next);
-                  setShowPassModal(false);
-                  showToast(
-                    next
-                      ? "VibePass activated (Demo Mode · $0)!"
-                      : "Switched back to Vibe Coins mode"
-                  );
-                }}
-                className="w-full rounded-full bg-gradient-to-r from-[#FF3B6B] to-[#8B5CF6] py-3 text-sm font-extrabold text-white cursor-pointer"
-              >
-                {hasVibePass ? "Disable Demo VibePass" : "Activate Free Demo VibePass"}
-              </button>
-            </div>
-          </div>
-        )}
+              <Icon className="h-5 w-5" />
+              <span className="text-[10px] font-bold">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
-        {/* Toast */}
-        {toast && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 rounded-full border border-[#FF3B6B]/45 bg-[#12121A]/95 backdrop-blur-md px-4 py-2 text-xs font-bold text-white shadow-2xl whitespace-nowrap">
-            {toast}
-          </div>
-        )}
-      </div>
+      {/* Toast */}
+      {toast && (
+        <div className="fixed top-18 left-1/2 -translate-x-1/2 z-50 rounded-full border border-[#C8FF2E]/45 bg-[#14131B]/95 backdrop-blur-md px-4 py-2 text-xs font-bold text-[#F7F5F0] shadow-2xl whitespace-nowrap">
+          {toast}
+        </div>
+      )}
     </div>
   );
 };

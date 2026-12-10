@@ -1,26 +1,26 @@
 @import "tailwindcss";
 
 :root {
-  --vibe-bg: #07070b;
-  --vibe-surface: #12121a;
-  --vibe-surface-hover: #1b1b27;
+  --vibe-bg: #0b0a0f;
+  --vibe-surface: #14131b;
+  --vibe-surface-hover: #1d1b27;
   --border-subtle: rgba(255, 255, 255, 0.09);
-  --vibe-coral: #ff3b6b;
-  --vibe-violet: #8b5cf6;
-  --vibe-cyan: #22d3ee;
-  --muted-text: #9494a8;
+  --vibe-lime: #c8ff2e;
+  --vibe-vermilion: #ff4d3d;
+  --vibe-indigo: #6366f1;
+  --muted-text: #9a96a6;
 }
 
 @theme inline {
   --color-background: var(--vibe-bg);
-  --color-foreground: #ffffff;
+  --color-foreground: #f7f5f0;
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 }
 
 body {
-  background-color: #07070b;
-  color: #ffffff;
+  background-color: #0b0a0f;
+  color: #f7f5f0;
   font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
   overflow-x: hidden;
   -webkit-tap-highlight-color: transparent;
