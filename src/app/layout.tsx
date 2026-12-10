@@ -26,9 +26,9 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "BlinkDrama — Vertical Micro-Drama Streaming",
+  title: "VibeDrama — Original Vertical Drama Streaming & Showrunner Studio",
   description:
-    "Bingeable 60-second vertical real-life dramas with serialized consequences, moody cinematic scenes, and on-demand AI story generation.",
+    "Watch serialized 60-second vertical real-life dramas and build your own shows with VibeDrama's built-in Cast Web, Script & MP4 Clip Studio, and $0 Free Tier Gemini TTS.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -37,7 +37,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${plusJakarta.variable} ${playfairDrama.variable} ${ibmPlexMono.variable} h-full antialiased dark`}
     >
-      <body className="min-h-full bg-[#0A0A0A] text-white font-sans selection:bg-[#F5C518]/30 selection:text-white">
+      <body className="min-h-full bg-[#07070B] text-white font-sans selection:bg-[#FF3B6B]/30 selection:text-white">
         {children}
       </body>
     </html>

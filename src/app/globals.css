@@ -1,24 +1,25 @@
 @import "tailwindcss";
 
 :root {
-  --obsidian: #0a0a0a;
-  --surface: #161618;
-  --surface-hover: #1f1f23;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --gold: #f5c518;
-  --amber: #eab308;
-  --muted-text: #8e8e93;
+  --vibe-bg: #07070b;
+  --vibe-surface: #12121a;
+  --vibe-surface-hover: #1b1b27;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --vibe-coral: #ff3b6b;
+  --vibe-violet: #8b5cf6;
+  --vibe-cyan: #22d3ee;
+  --muted-text: #9494a8;
 }
 
 @theme inline {
-  --color-background: var(--obsidian);
+  --color-background: var(--vibe-bg);
   --color-foreground: #ffffff;
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 }
 
 body {
-  background-color: #0a0a0a;
+  background-color: #07070b;
   color: #ffffff;
   font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
   overflow-x: hidden;
