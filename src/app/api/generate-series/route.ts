@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
-import { getFullSeriesById } from "@/lib/queries";
+import { getPrismaClient, hasDatabaseUrl } from "@/lib/prisma";
 import {
   AI_MODELS,
   hasGeminiApiKey,
@@ -9,11 +8,12 @@ import {
 import type { PosterThemeKey } from "@/types/studio";
 
 /**
- * Safe server-side capability check — NEVER exposes GEMINI_API_KEY to the browser.
+ * Safe server-side capability check — NEVER exposes GEMINI_API_KEY or DATABASE_URL to the browser.
  */
 export async function GET() {
   return NextResponse.json({
     hasGeminiKey: hasGeminiApiKey(),
+    hasDatabase: hasDatabaseUrl(),
     models: AI_MODELS,
     fallbackEngine: "CinematicArtCanvas + Procedural Degrassi Engine ($0)",
   });
@@ -25,7 +25,7 @@ export async function GET() {
  * 2. Imagen 3 dramatic 2:3 cover poster
  * 3. Imagen 3 consistent 9:16 character portraits
  * 4. Veo 3.0 Fast 9:16 vertical scene videos
- * Automatically falls back to $0 procedural rendering if GEMINI_API_KEY is unset or quota is reached.
+ * Automatically falls back to $0 procedural rendering and in-memory persistence if keys/DB are absent.
  */
 export async function POST(request: Request) {
   try {
@@ -37,22 +37,25 @@ export async function POST(request: Request) {
           ? `A high-stakes realistic teen drama titled "${body.title.trim()}" about secrets, betrayal, and class divide.`
           : "An anonymous group chat leaks a scholarship student's family secret right before prom night.";
 
-    const { seriesId, report } = await runUnifiedSeriesPipeline(prisma, {
-      premise,
-      title: typeof body.title === "string" ? body.title : undefined,
-      setting: typeof body.setting === "string" ? body.setting : "Public High School",
-      themes: Array.isArray(body.themes) ? body.themes : undefined,
-      posterTheme: body.posterTheme as PosterThemeKey | undefined,
-      episodeCount:
-        typeof body.episodeCount === "number" ? body.episodeCount : 3,
-      totalEpisodes:
-        typeof body.totalEpisodes === "number" ? body.totalEpisodes : 25,
-      generateVideos: body.generateVideos !== false,
-      maxVideoScenes:
-        typeof body.maxVideoScenes === "number" ? body.maxVideoScenes : 4,
-    });
+    const { series, report } = await runUnifiedSeriesPipeline(
+      getPrismaClient(),
+      {
+        premise,
+        title: typeof body.title === "string" ? body.title : undefined,
+        setting:
+          typeof body.setting === "string" ? body.setting : "Public High School",
+        themes: Array.isArray(body.themes) ? body.themes : undefined,
+        posterTheme: body.posterTheme as PosterThemeKey | undefined,
+        episodeCount:
+          typeof body.episodeCount === "number" ? body.episodeCount : 3,
+        totalEpisodes:
+          typeof body.totalEpisodes === "number" ? body.totalEpisodes : 25,
+        generateVideos: body.generateVideos !== false,
+        maxVideoScenes:
+          typeof body.maxVideoScenes === "number" ? body.maxVideoScenes : 4,
+      }
+    );
 
-    const series = await getFullSeriesById(seriesId);
     return NextResponse.json({ series, pipelineReport: report }, { status: 201 });
   } catch (error) {
     console.error("POST /api/generate-series failed:", error);

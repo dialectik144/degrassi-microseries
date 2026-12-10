@@ -1,18 +1,17 @@
-// DegrassiGen / NextGen Studio — Prisma Schema
-// Default: Local SQLite for instant zero-config development.
+// BlinkDrama / DegrassiGen — Prisma Schema (PostgreSQL)
+// Uses process.env.DATABASE_URL (Neon, Supabase, Vercel Postgres, or local Postgres).
+// If DATABASE_URL is missing at runtime, the app automatically falls back to an
+// in-memory 9-series catalog store so Vercel deployments never crash.
 //
-// Phase 2 Supabase / PostgreSQL Migration Path:
-// 1. Change `provider = "sqlite"` to `provider = "postgresql"`
-// 2. Add `directUrl = env("DIRECT_URL")` under datasource db
-// 3. Point DATABASE_URL to your Supabase pooled connection string
-// 4. Run `npx prisma migrate deploy`
+// For connection poolers (e.g. Supabase PgBouncer), optionally add:
+// directUrl = env("DIRECT_URL")
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 

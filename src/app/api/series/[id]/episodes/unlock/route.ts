@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { getPrismaClient } from "@/lib/prisma";
 import { getFullSeriesById } from "@/lib/queries";
+import { memoryStore } from "@/lib/memory-store";
 import { appendNextEpisodeForSeries } from "@/services/narrative/generator";
 
 /**
  * Unlocks a specific episode number (e.g., EP 6+) for a BlinkDrama series.
- * If the episode does not exist in SQLite yet, our Degrassi Narrative Engine
- * generates serialized episodes up to `episodeNumber` so the user can watch immediately.
+ * Uses PostgreSQL when DATABASE_URL is set, or falls back cleanly to memoryStore on Vercel.
  */
 export async function POST(
   request: Request,
@@ -20,23 +20,46 @@ export async function POST(
       Math.min(40, Number(body.episodeNumber) || 6)
     );
 
-    const existing = await prisma.episode.findMany({
-      where: { seriesId },
-      select: { episodeNumber: true },
-      orderBy: { episodeNumber: "asc" },
-    });
+    const db = getPrismaClient();
+    if (db) {
+      try {
+        const existing = await db.episode.findMany({
+          where: { seriesId },
+          select: { episodeNumber: true },
+          orderBy: { episodeNumber: "asc" },
+        });
 
-    let highest = existing.length > 0 ? existing[existing.length - 1].episodeNumber : 0;
+        let highest =
+          existing.length > 0
+            ? existing[existing.length - 1].episodeNumber
+            : 0;
 
-    // Generate at most 5 missing episodes per unlock call for fast response
-    const maxToGenerate = Math.min(targetEp, highest + 5);
-    while (highest < maxToGenerate) {
-      await appendNextEpisodeForSeries(prisma, seriesId);
-      highest++;
+        const maxToGenerate = Math.min(targetEp, highest + 5);
+        while (highest < maxToGenerate) {
+          await appendNextEpisodeForSeries(db, seriesId);
+          highest++;
+        }
+
+        const updatedSeries = await getFullSeriesById(seriesId);
+        if (updatedSeries) {
+          return NextResponse.json({
+            series: updatedSeries,
+            unlockedEpisode: highest,
+          });
+        }
+      } catch (dbErr) {
+        console.warn("[POST /episodes/unlock] Postgres fallback to memory:", dbErr);
+      }
     }
 
-    const updatedSeries = await getFullSeriesById(seriesId);
-    return NextResponse.json({ series: updatedSeries, unlockedEpisode: highest });
+    const memSeries = memoryStore.unlockEpisode(seriesId, targetEp);
+    if (!memSeries) {
+      return NextResponse.json({ error: "Series not found" }, { status: 404 });
+    }
+    return NextResponse.json({
+      series: memSeries,
+      unlockedEpisode: targetEp,
+    });
   } catch (error) {
     console.error("POST /api/series/[id]/episodes/unlock failed:", error);
     return NextResponse.json(

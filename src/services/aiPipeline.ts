@@ -108,12 +108,22 @@ function slugify(input: string): string {
 async function saveGeneratedAsset(
   folderSlug: string,
   filename: string,
-  bytes: Buffer
+  bytes: Buffer,
+  mimeType = "image/png"
 ): Promise<string> {
-  const dir = path.join(process.cwd(), "public", "generated", folderSlug);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, filename), bytes);
-  return `/generated/${folderSlug}/${filename}`;
+  // Vercel serverless functions have a read-only deployment filesystem (EROFS).
+  // Try saving to public/generated locally, and gracefully fall back to a data URI on Vercel.
+  if (process.env.VERCEL === "1") {
+    return `data:${mimeType};base64,${bytes.toString("base64")}`;
+  }
+  try {
+    const dir = path.join(process.cwd(), "public", "generated", folderSlug);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, filename), bytes);
+    return `/generated/${folderSlug}/${filename}`;
+  } catch {
+    return `data:${mimeType};base64,${bytes.toString("base64")}`;
+  }
 }
 
 function pickPosterTheme(themeTag: string, requested?: PosterThemeKey): PosterThemeKey {
@@ -450,7 +460,8 @@ async function generateSceneVideoWithVeo(
     return saveGeneratedAsset(
       folderSlug,
       filename,
-      Buffer.from(videoObj.videoBytes, "base64")
+      Buffer.from(videoObj.videoBytes, "base64"),
+      "video/mp4"
     );
   }
 
@@ -462,19 +473,161 @@ async function generateSceneVideoWithVeo(
       throw new Error(`Failed downloading Veo clip (${dlRes.status})`);
     }
     const arrayBuf = await dlRes.arrayBuffer();
-    return saveGeneratedAsset(folderSlug, filename, Buffer.from(arrayBuf));
+    return saveGeneratedAsset(
+      folderSlug,
+      filename,
+      Buffer.from(arrayBuf),
+      "video/mp4"
+    );
   }
 
   return null;
+}
+
+import { memoryStore } from "@/lib/memory-store";
+import { getFullSeriesById } from "@/lib/queries";
+import type { SeriesDTO } from "@/types/studio";
+
+function buildInMemorySeriesFromGemini(
+  script: GeminiSeriesScriptOut,
+  input: GenerateSeriesPipelineInput,
+  totalEpisodes: number,
+  posterTheme: PosterThemeKey,
+  posterUrl: string | null,
+  charList: GeminiCharacterOut[],
+  portraitUrls: Array<string | null>,
+  videoUrlMap: Map<string, string>
+): SeriesDTO {
+  const nowIso = new Date().toISOString();
+  const sid = `mem-ai-${Date.now().toString(36)}`;
+  const accentPool = ["#F5C518", "#E11D48", "#38BDF8"];
+
+  const characters = charList.map((ch, i) => ({
+    id: `${sid}-c${i + 1}`,
+    seriesId: sid,
+    name: ch.name,
+    age: Math.max(15, Math.min(24, Number(ch.age) || 17)),
+    gradeOrRole: ch.role || "Lead",
+    socialCircle: script.themeTag || "Campus",
+    flaw: ch.flaw || "Hides panic behind sharp defenses.",
+    familyPressure: ch.familyPressure || "Carrying heavy pressure at home.",
+    baggage: ch.baggage || "Holding an explosive secret.",
+    visualDescription: ch.visualDescription || "",
+    portraitUrl: portraitUrls[i] ?? null,
+    voicePitch: [1.08, 0.9, 1.15][i % 3],
+    voiceRate: 1.05,
+    avatarConfig: {
+      ...DEFAULT_AVATAR_CONFIG,
+      accentColor: accentPool[i % accentPool.length],
+    },
+  }));
+
+  const episodes = script.episodes.map((ep, eIdx) => {
+    const epNum = eIdx + 1;
+    const epId = `${sid}-ep${epNum}`;
+    const rawScenes = Array.isArray(ep.scenes) ? ep.scenes : [];
+    return {
+      id: epId,
+      seriesId: sid,
+      episodeNumber: epNum,
+      title: ep.title || `Episode ${epNum}`,
+      logline: ep.aPlotSummary || script.synopsis,
+      aPlotTitle: ep.aPlotTitle || script.themeTag,
+      aPlotSummary: ep.aPlotSummary || script.synopsis,
+      aPlotTheme: script.themeTag || "Campus Scandal",
+      bPlotTitle: ep.bPlotTitle || "Social Fallout",
+      bPlotSummary: ep.bPlotSummary || "Old loyalties crack under pressure.",
+      coldOpenHook: rawScenes[0]?.dialogue || ep.cliffhangerHook || "",
+      cliffhanger: ep.cliffhangerHook || "",
+      nextEpisodeTease:
+        ep.cliffhangerHook || `Episode ${epNum + 1} escalates the fallout.`,
+      durationSeconds: Math.max(24, rawScenes.length * 6),
+      status: "READY",
+      consequences: [],
+      scenes: rawScenes.map((sc, sIdx) => {
+        const matchedChar = characters.find((c) =>
+          c.name
+            .toLowerCase()
+            .includes((sc.speakerName || "").toLowerCase().split(" ")[0] || "___")
+        );
+        const featuredIds = matchedChar
+          ? [
+              matchedChar.id,
+              ...characters
+                .filter((c) => c.id !== matchedChar.id)
+                .slice(0, 1)
+                .map((c) => c.id),
+            ]
+          : characters.slice(0, 2).map((c) => c.id);
+        const scId = `${epId}-s${sIdx + 1}`;
+        return {
+          id: scId,
+          episodeId: epId,
+          sceneOrder: sIdx + 1,
+          beatType: sanitizeBeatType(sc.beatType, sIdx, rawScenes.length),
+          locationKey: sanitizeLocationKey(sc.locationKey),
+          locationTag: sc.locationTag || `SCENE ${sIdx + 1}`,
+          timeOfDay: (sIdx === rawScenes.length - 1 ? "NIGHT" : "AFTERNOON") as
+            | "NIGHT"
+            | "AFTERNOON",
+          cameraMotion: sanitizeCameraMotion(sc.cameraMotion),
+          mood:
+            sIdx === rawScenes.length - 1
+              ? ("CLIFFHANGER_RED" as const)
+              : sanitizeMood(sc.mood),
+          stageDirection: sc.stageDirection || sc.visualPrompt || "",
+          visualPrompt: sc.visualPrompt || "",
+          videoUrl: videoUrlMap.get(`${epNum}:${sIdx}`) ?? null,
+          durationSeconds: 6,
+          featuredCharIds: featuredIds,
+          lines: [
+            {
+              id: `${scId}-l1`,
+              sceneId: scId,
+              lineOrder: 1,
+              characterId: matchedChar?.id ?? null,
+              speakerLabel: sc.speakerName || matchedChar?.name || "NARRATOR",
+              text: sc.dialogue || sc.cliffhangerHook || "...",
+              emotion: sanitizeEmotion(sc.emotion),
+              deliveryCue: sc.cliffhangerHook || "",
+            },
+          ],
+        };
+      }),
+    };
+  });
+
+  return memoryStore.addSeries({
+    id: sid,
+    title: script.title,
+    tagline: script.synopsis,
+    setting: input.setting || "Public High School",
+    settingDetail: `${input.setting || "Public High School"} · BlinkDrama Original`,
+    seasonLength: episodes.length,
+    totalEpisodes,
+    genreLabel: script.themeTag || "Campus Scandal",
+    categories: ["Popular", "New", "Scandals", "School & Campus"],
+    posterTheme,
+    posterUrl,
+    badgeTag: "NEW",
+    likesCount: 1850,
+    themes:
+      input.themes && input.themes.length > 0 ? input.themes : [script.themeTag],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    characters,
+    relationships: [],
+    episodes,
+  });
 }
 
 // ============================================================================
 // UNIFIED ORCHESTRATOR (Runs Steps 1 -> 4 with Automatic $0 Safe Fallback)
 // ============================================================================
 export async function runUnifiedSeriesPipeline(
-  prisma: PrismaClient,
+  prisma: PrismaClient | null,
   input: GenerateSeriesPipelineInput
-): Promise<{ seriesId: string; report: PipelineStepReport }> {
+): Promise<{ series: SeriesDTO; report: PipelineStepReport }> {
   const report: PipelineStepReport = {
     mode: "procedural_fallback",
     script: "procedural_fallback",
@@ -492,42 +645,69 @@ export async function runUnifiedSeriesPipeline(
       ? Math.min(40, Math.round(input.totalEpisodes))
       : 25;
 
+  const fallbackProceduralPersist = async (): Promise<SeriesDTO> => {
+    if (prisma) {
+      try {
+        const id = await createGeneratedSeries(prisma, {
+          title: input.title?.trim() || input.premise.slice(0, 44),
+          setting: input.setting || "Public High School",
+          seasonLength: 5,
+          themes:
+            input.themes && input.themes.length > 0
+              ? input.themes
+              : ["Rumors & Viral Leaks", "Class Divide", "Loyalty & Betrayal"],
+        });
+
+        await prisma.series.update({
+          where: { id },
+          data: {
+            tagline:
+              input.premise.trim() ||
+              "Original vertical micro-drama generated in $0 studio mode.",
+            totalEpisodes,
+            posterTheme: pickPosterTheme(
+              input.themes?.[0] || "scandal",
+              input.posterTheme
+            ),
+            genreLabel:
+              input.themes?.[0]?.split("&")[0]?.trim() || "Campus Scandal",
+            badgeTag: "NEW",
+            categoriesJson: JSON.stringify([
+              "Popular",
+              "New",
+              "Scandals",
+              "School & Campus",
+            ]),
+          },
+        });
+        const loaded = await getFullSeriesById(id);
+        if (loaded) return loaded;
+      } catch (err) {
+        report.notes.push(
+          `Database unavailable (${err instanceof Error ? err.message : "connection error"}) — saved in memory.`
+        );
+      }
+    }
+    return memoryStore.createProceduralSeries({
+      title: input.title,
+      premise: input.premise,
+      setting: input.setting,
+      themes: input.themes,
+      posterTheme: pickPosterTheme(
+        input.themes?.[0] || "scandal",
+        input.posterTheme
+      ),
+      totalEpisodes,
+    });
+  };
+
   // SAFE ZERO-COST FALLBACK when GEMINI_API_KEY is not configured
   if (!ai || !apiKey) {
     report.notes.push(
       "GEMINI_API_KEY is not set on server — used zero-cost procedural Degrassi engine + CinematicArtCanvas."
     );
-    const id = await createGeneratedSeries(prisma, {
-      title: input.title?.trim() || input.premise.slice(0, 44),
-      setting: input.setting || "Public High School",
-      seasonLength: 5,
-      themes:
-        input.themes && input.themes.length > 0
-          ? input.themes
-          : ["Rumors & Viral Leaks", "Class Divide", "Loyalty & Betrayal"],
-    });
-
-    await prisma.series.update({
-      where: { id },
-      data: {
-        tagline: input.premise.trim() || "Original vertical micro-drama generated in $0 studio mode.",
-        totalEpisodes,
-        posterTheme: pickPosterTheme(
-          input.themes?.[0] || "scandal",
-          input.posterTheme
-        ),
-        genreLabel: input.themes?.[0]?.split("&")[0]?.trim() || "Campus Scandal",
-        badgeTag: "NEW",
-        categoriesJson: JSON.stringify([
-          "Popular",
-          "New",
-          "Scandals",
-          "School & Campus",
-        ]),
-      },
-    });
-
-    return { seriesId: id, report };
+    const series = await fallbackProceduralPersist();
+    return { series, report };
   }
 
   report.mode = "google_genai";
@@ -540,22 +720,8 @@ export async function runUnifiedSeriesPipeline(
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Gemini script error";
     report.notes.push(`Step 1 fallback (${msg}) — switched to procedural engine.`);
-    const fallbackId = await createGeneratedSeries(prisma, {
-      title: input.title?.trim() || input.premise.slice(0, 44),
-      setting: input.setting || "Public High School",
-      seasonLength: 5,
-      themes: input.themes ?? ["Loyalty & Betrayal"],
-    });
-    await prisma.series.update({
-      where: { id: fallbackId },
-      data: {
-        tagline: input.premise,
-        totalEpisodes,
-        posterTheme: pickPosterTheme(input.themes?.[0] || "", input.posterTheme),
-        badgeTag: "NEW",
-      },
-    });
-    return { seriesId: fallbackId, report };
+    const series = await fallbackProceduralPersist();
+    return { series, report };
   }
 
   const folderSlug = `${slugify(script.title)}-${Date.now().toString(36)}`;
@@ -567,7 +733,9 @@ export async function runUnifiedSeriesPipeline(
     if (posterUrl) {
       report.poster = "imagen-3.0-generate-002";
     } else {
-      report.notes.push("Imagen poster returned empty bytes — using CinematicArtCanvas.");
+      report.notes.push(
+        "Imagen poster returned empty bytes — using CinematicArtCanvas."
+      );
     }
   } catch (err) {
     report.notes.push(
@@ -595,8 +763,10 @@ export async function runUnifiedSeriesPipeline(
       report.notes.push(
         `Step 3 portrait ${i + 1} fallback (${err instanceof Error ? err.message : "quota/error"}).`
       );
-      // Stop further portrait calls immediately if quota exhausted
-      if (String(err).toLowerCase().includes("quota") || String(err).includes("429")) {
+      if (
+        String(err).toLowerCase().includes("quota") ||
+        String(err).includes("429")
+      ) {
         while (portraitUrls.length < charList.length) portraitUrls.push(null);
         break;
       }
@@ -649,7 +819,10 @@ export async function runUnifiedSeriesPipeline(
           break;
         }
       }
-      if (report.generatedVideoCount === targetScenes.length && targetScenes.length > 0) {
+      if (
+        report.generatedVideoCount === targetScenes.length &&
+        targetScenes.length > 0
+      ) {
         report.videos = "veo-3.0-fast-generate-001";
       } else if (report.generatedVideoCount > 0) {
         report.videos = "partial_veo";
@@ -659,158 +832,198 @@ export async function runUnifiedSeriesPipeline(
     }
   }
 
-  // PERSIST FULL SERIES TO SQLITE VIA PRISMA
   const posterTheme = pickPosterTheme(script.themeTag, input.posterTheme);
-  const createdSeries = await prisma.series.create({
-    data: {
-      title: script.title,
-      tagline: script.synopsis,
-      setting: input.setting || "Public High School",
-      settingDetail: `${input.setting || "Public High School"} · BlinkDrama Original`,
-      seasonLength: script.episodes.length,
+
+  // If PostgreSQL is not configured, persist seamlessly to in-memory store
+  if (!prisma) {
+    const series = buildInMemorySeriesFromGemini(
+      script,
+      input,
       totalEpisodes,
-      genreLabel: script.themeTag || "Campus Scandal",
-      categoriesJson: JSON.stringify([
-        "Popular",
-        "New",
-        "Scandals",
-        "School & Campus",
-      ]),
       posterTheme,
       posterUrl,
-      badgeTag: "NEW",
-      likesCount: 1850,
-      themesJson: JSON.stringify(
-        input.themes && input.themes.length > 0 ? input.themes : [script.themeTag]
-      ),
-    },
-  });
-
-  // Create Characters
-  const createdChars: Array<{ id: string; name: string }> = [];
-  const accentPool = ["#F5C518", "#E11D48", "#38BDF8"];
-  for (let i = 0; i < charList.length; i++) {
-    const ch = charList[i];
-    const row = await prisma.character.create({
-      data: {
-        seriesId: createdSeries.id,
-        name: ch.name,
-        age: Math.max(15, Math.min(24, Number(ch.age) || 17)),
-        gradeOrRole: ch.role || "Lead",
-        socialCircle: script.themeTag || "Campus",
-        flaw: ch.flaw || "Hides panic behind sharp defenses.",
-        familyPressure: ch.familyPressure || "Carrying heavy pressure at home.",
-        baggage: ch.baggage || "Holding an explosive secret.",
-        visualDescription: ch.visualDescription || "",
-        portraitUrl: portraitUrls[i] ?? null,
-        voicePitch: [1.08, 0.9, 1.15][i % 3],
-        voiceRate: 1.05,
-        avatarConfigJson: JSON.stringify({
-          ...DEFAULT_AVATAR_CONFIG,
-          accentColor: accentPool[i % accentPool.length],
-        }),
-      },
-    });
-    createdChars.push({ id: row.id, name: row.name });
+      charList,
+      portraitUrls,
+      videoUrlMap
+    );
+    return { series, report };
   }
 
-  // Create Interconnected Relationships between the 3 leads
-  if (createdChars.length >= 2) {
-    const pairs: Array<[number, number, string, number]> = [
-      [0, 1, "COMPLICATED", -20],
-      ...(createdChars.length >= 3
-        ? ([
-            [1, 2, "FEUDING", -45],
-            [0, 2, "ALLIES", 30],
-          ] as Array<[number, number, string, number]>)
-        : []),
-    ];
-    for (const [aIdx, bIdx, status, trust] of pairs) {
-      await prisma.relationship.create({
+  // PERSIST FULL SERIES TO POSTGRESQL VIA PRISMA (falling back to memory on DB error)
+  try {
+    const createdSeries = await prisma.series.create({
+      data: {
+        title: script.title,
+        tagline: script.synopsis,
+        setting: input.setting || "Public High School",
+        settingDetail: `${input.setting || "Public High School"} · BlinkDrama Original`,
+        seasonLength: script.episodes.length,
+        totalEpisodes,
+        genreLabel: script.themeTag || "Campus Scandal",
+        categoriesJson: JSON.stringify([
+          "Popular",
+          "New",
+          "Scandals",
+          "School & Campus",
+        ]),
+        posterTheme,
+        posterUrl,
+        badgeTag: "NEW",
+        likesCount: 1850,
+        themesJson: JSON.stringify(
+          input.themes && input.themes.length > 0
+            ? input.themes
+            : [script.themeTag]
+        ),
+      },
+    });
+
+    const createdChars: Array<{ id: string; name: string }> = [];
+    const accentPool = ["#F5C518", "#E11D48", "#38BDF8"];
+    for (let i = 0; i < charList.length; i++) {
+      const ch = charList[i];
+      const row = await prisma.character.create({
         data: {
           seriesId: createdSeries.id,
-          fromCharId: createdChars[aIdx].id,
-          toCharId: createdChars[bIdx].id,
-          status,
-          trustScore: trust,
-          tensionLevel: 78,
-          historyNote: `Core serialized tension inside "${script.title}".`,
+          name: ch.name,
+          age: Math.max(15, Math.min(24, Number(ch.age) || 17)),
+          gradeOrRole: ch.role || "Lead",
+          socialCircle: script.themeTag || "Campus",
+          flaw: ch.flaw || "Hides panic behind sharp defenses.",
+          familyPressure: ch.familyPressure || "Carrying heavy pressure at home.",
+          baggage: ch.baggage || "Holding an explosive secret.",
+          visualDescription: ch.visualDescription || "",
+          portraitUrl: portraitUrls[i] ?? null,
+          voicePitch: [1.08, 0.9, 1.15][i % 3],
+          voiceRate: 1.05,
+          avatarConfigJson: JSON.stringify({
+            ...DEFAULT_AVATAR_CONFIG,
+            accentColor: accentPool[i % accentPool.length],
+          }),
+        },
+      });
+      createdChars.push({ id: row.id, name: row.name });
+    }
+
+    if (createdChars.length >= 2) {
+      const pairs: Array<[number, number, string, number]> = [
+        [0, 1, "COMPLICATED", -20],
+        ...(createdChars.length >= 3
+          ? ([
+              [1, 2, "FEUDING", -45],
+              [0, 2, "ALLIES", 30],
+            ] as Array<[number, number, string, number]>)
+          : []),
+      ];
+      for (const [aIdx, bIdx, status, trust] of pairs) {
+        await prisma.relationship.create({
+          data: {
+            seriesId: createdSeries.id,
+            fromCharId: createdChars[aIdx].id,
+            toCharId: createdChars[bIdx].id,
+            status,
+            trustScore: trust,
+            tensionLevel: 78,
+            historyNote: `Core serialized tension inside "${script.title}".`,
+          },
+        });
+      }
+    }
+
+    for (let eIdx = 0; eIdx < script.episodes.length; eIdx++) {
+      const ep = script.episodes[eIdx];
+      const epNum = eIdx + 1;
+      const rawScenes = Array.isArray(ep.scenes) ? ep.scenes : [];
+
+      await prisma.episode.create({
+        data: {
+          seriesId: createdSeries.id,
+          episodeNumber: epNum,
+          title: ep.title || `Episode ${epNum}`,
+          logline: ep.aPlotSummary || script.synopsis,
+          aPlotTitle: ep.aPlotTitle || script.themeTag,
+          aPlotSummary: ep.aPlotSummary || script.synopsis,
+          aPlotTheme: script.themeTag || "Campus Scandal",
+          bPlotTitle: ep.bPlotTitle || "Social Fallout",
+          bPlotSummary: ep.bPlotSummary || "Old loyalties crack under pressure.",
+          coldOpenHook: rawScenes[0]?.dialogue || ep.cliffhangerHook || "",
+          cliffhanger: ep.cliffhangerHook || "",
+          nextEpisodeTease:
+            ep.cliffhangerHook || `Episode ${epNum + 1} escalates the fallout.`,
+          durationSeconds: Math.max(24, rawScenes.length * 6),
+          status: "READY",
+          scenes: {
+            create: rawScenes.map((sc, sIdx) => {
+              const matchedChar = createdChars.find((c) =>
+                c.name
+                  .toLowerCase()
+                  .includes(
+                    (sc.speakerName || "").toLowerCase().split(" ")[0] || "___"
+                  )
+              );
+              const featuredIds = matchedChar
+                ? [
+                    matchedChar.id,
+                    ...createdChars
+                      .filter((c) => c.id !== matchedChar.id)
+                      .slice(0, 1)
+                      .map((c) => c.id),
+                  ]
+                : createdChars.slice(0, 2).map((c) => c.id);
+
+              return {
+                sceneOrder: sIdx + 1,
+                beatType: sanitizeBeatType(sc.beatType, sIdx, rawScenes.length),
+                locationKey: sanitizeLocationKey(sc.locationKey),
+                locationTag: sc.locationTag || `SCENE ${sIdx + 1}`,
+                timeOfDay: sIdx === rawScenes.length - 1 ? "NIGHT" : "AFTERNOON",
+                cameraMotion: sanitizeCameraMotion(sc.cameraMotion),
+                mood:
+                  sIdx === rawScenes.length - 1
+                    ? "CLIFFHANGER_RED"
+                    : sanitizeMood(sc.mood),
+                stageDirection: sc.stageDirection || sc.visualPrompt || "",
+                visualPrompt: sc.visualPrompt || "",
+                videoUrl: videoUrlMap.get(`${epNum}:${sIdx}`) ?? null,
+                durationSeconds: 6,
+                featuredCharIdsJson: JSON.stringify(featuredIds),
+                lines: {
+                  create: [
+                    {
+                      lineOrder: 1,
+                      characterId: matchedChar?.id ?? null,
+                      speakerLabel:
+                        sc.speakerName || matchedChar?.name || "NARRATOR",
+                      text: sc.dialogue || sc.cliffhangerHook || "...",
+                      emotion: sanitizeEmotion(sc.emotion),
+                      deliveryCue: sc.cliffhangerHook || "",
+                    },
+                  ],
+                },
+              };
+            }),
+          },
         },
       });
     }
+
+    const loaded = await getFullSeriesById(createdSeries.id);
+    if (loaded) return { series: loaded, report };
+  } catch (err) {
+    report.notes.push(
+      `PostgreSQL write fallback (${err instanceof Error ? err.message : "DB error"}) — served via memory store.`
+    );
   }
 
-  // Create Episodes + 4 Punchy 6-Second Scenes each
-  for (let eIdx = 0; eIdx < script.episodes.length; eIdx++) {
-    const ep = script.episodes[eIdx];
-    const epNum = eIdx + 1;
-    const rawScenes = Array.isArray(ep.scenes) ? ep.scenes : [];
-
-    await prisma.episode.create({
-      data: {
-        seriesId: createdSeries.id,
-        episodeNumber: epNum,
-        title: ep.title || `Episode ${epNum}`,
-        logline: ep.aPlotSummary || script.synopsis,
-        aPlotTitle: ep.aPlotTitle || script.themeTag,
-        aPlotSummary: ep.aPlotSummary || script.synopsis,
-        aPlotTheme: script.themeTag || "Campus Scandal",
-        bPlotTitle: ep.bPlotTitle || "Social Fallout",
-        bPlotSummary: ep.bPlotSummary || "Old loyalties crack under pressure.",
-        coldOpenHook: rawScenes[0]?.dialogue || ep.cliffhangerHook || "",
-        cliffhanger: ep.cliffhangerHook || "",
-        nextEpisodeTease: ep.cliffhangerHook || `Episode ${epNum + 1} escalates the fallout.`,
-        durationSeconds: Math.max(24, rawScenes.length * 6),
-        status: "READY",
-        scenes: {
-          create: rawScenes.map((sc, sIdx) => {
-            const matchedChar = createdChars.find((c) =>
-              c.name.toLowerCase().includes((sc.speakerName || "").toLowerCase().split(" ")[0] || "___")
-            );
-            const featuredIds = matchedChar
-              ? [
-                  matchedChar.id,
-                  ...createdChars
-                    .filter((c) => c.id !== matchedChar.id)
-                    .slice(0, 1)
-                    .map((c) => c.id),
-                ]
-              : createdChars.slice(0, 2).map((c) => c.id);
-
-            return {
-              sceneOrder: sIdx + 1,
-              beatType: sanitizeBeatType(sc.beatType, sIdx, rawScenes.length),
-              locationKey: sanitizeLocationKey(sc.locationKey),
-              locationTag: sc.locationTag || `SCENE ${sIdx + 1}`,
-              timeOfDay: sIdx === rawScenes.length - 1 ? "NIGHT" : "AFTERNOON",
-              cameraMotion: sanitizeCameraMotion(sc.cameraMotion),
-              mood:
-                sIdx === rawScenes.length - 1
-                  ? "CLIFFHANGER_RED"
-                  : sanitizeMood(sc.mood),
-              stageDirection: sc.stageDirection || sc.visualPrompt || "",
-              visualPrompt: sc.visualPrompt || "",
-              videoUrl: videoUrlMap.get(`${epNum}:${sIdx}`) ?? null,
-              durationSeconds: 6,
-              featuredCharIdsJson: JSON.stringify(featuredIds),
-              lines: {
-                create: [
-                  {
-                    lineOrder: 1,
-                    characterId: matchedChar?.id ?? null,
-                    speakerLabel: sc.speakerName || matchedChar?.name || "NARRATOR",
-                    text: sc.dialogue || sc.cliffhangerHook || "...",
-                    emotion: sanitizeEmotion(sc.emotion),
-                    deliveryCue: sc.cliffhangerHook || "",
-                  },
-                ],
-              },
-            };
-          }),
-        },
-      },
-    });
-  }
-
-  return { seriesId: createdSeries.id, report };
+  const memSeries = buildInMemorySeriesFromGemini(
+    script,
+    input,
+    totalEpisodes,
+    posterTheme,
+    posterUrl,
+    charList,
+    portraitUrls,
+    videoUrlMap
+  );
+  return { series: memSeries, report };
 }

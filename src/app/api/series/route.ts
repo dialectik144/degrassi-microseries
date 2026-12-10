@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { getPrismaClient } from "@/lib/prisma";
 import { getAllSeriesSummaries, getFullSeriesById } from "@/lib/queries";
+import { memoryStore } from "@/lib/memory-store";
 import { createGeneratedSeries } from "@/services/narrative/generator";
 import type { PosterThemeKey } from "@/types/studio";
 
@@ -33,10 +34,7 @@ export async function GET() {
     return NextResponse.json({ series });
   } catch (error) {
     console.error("GET /api/series failed:", error);
-    return NextResponse.json(
-      { error: "Failed to load series list" },
-      { status: 500 }
-    );
+    return NextResponse.json({ series: memoryStore.getAllSeriesSummaries() });
   }
 }
 
@@ -60,37 +58,53 @@ export async function POST(request: Request) {
       ? body.posterTheme
       : POSTER_THEMES[Math.floor(Math.random() * POSTER_THEMES.length)];
 
-    const id = await createGeneratedSeries(prisma, {
+    const db = getPrismaClient();
+    if (db) {
+      try {
+        const id = await createGeneratedSeries(db, {
+          title,
+          setting,
+          seasonLength,
+          themes,
+        });
+
+        const genreLabel =
+          typeof body.genreLabel === "string" && body.genreLabel.trim()
+            ? body.genreLabel.trim()
+            : inferGenre(themes);
+
+        await db.series.update({
+          where: { id },
+          data: {
+            totalEpisodes,
+            genreLabel,
+            posterTheme,
+            badgeTag: "NEW",
+            categoriesJson: JSON.stringify([
+              "Popular",
+              "New",
+              "School & Campus",
+              "Scandals",
+            ]),
+            likesCount: 1200 + Math.floor(Math.random() * 8000),
+          },
+        });
+
+        const created = await getFullSeriesById(id);
+        return NextResponse.json({ series: created }, { status: 201 });
+      } catch (dbErr) {
+        console.warn("[POST /api/series] Postgres unavailable, using memory store:", dbErr);
+      }
+    }
+
+    const memCreated = memoryStore.createProceduralSeries({
       title,
       setting,
-      seasonLength,
       themes,
+      posterTheme,
+      totalEpisodes,
     });
-
-    const genreLabel =
-      typeof body.genreLabel === "string" && body.genreLabel.trim()
-        ? body.genreLabel.trim()
-        : inferGenre(themes);
-
-    await prisma.series.update({
-      where: { id },
-      data: {
-        totalEpisodes,
-        genreLabel,
-        posterTheme,
-        badgeTag: "NEW",
-        categoriesJson: JSON.stringify([
-          "Popular",
-          "New",
-          "School & Campus",
-          "Scandals",
-        ]),
-        likesCount: 1200 + Math.floor(Math.random() * 8000),
-      },
-    });
-
-    const created = await getFullSeriesById(id);
-    return NextResponse.json({ series: created }, { status: 201 });
+    return NextResponse.json({ series: memCreated }, { status: 201 });
   } catch (error) {
     console.error("POST /api/series failed:", error);
     return NextResponse.json(

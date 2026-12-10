@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { getPrismaClient } from "@/lib/prisma";
 import { getFullSeriesById } from "@/lib/queries";
+import { memoryStore } from "@/lib/memory-store";
 
 export async function GET(
   _request: Request,
@@ -29,20 +30,29 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     const body = await request.json();
+    const db = getPrismaClient();
 
-    await prisma.series.update({
-      where: { id },
-      data: {
-        ...(typeof body.title === "string" ? { title: body.title } : {}),
-        ...(typeof body.tagline === "string" ? { tagline: body.tagline } : {}),
-        ...(typeof body.settingDetail === "string"
-          ? { settingDetail: body.settingDetail }
-          : {}),
-        ...(Array.isArray(body.themes)
-          ? { themesJson: JSON.stringify(body.themes) }
-          : {}),
-      },
-    });
+    if (db) {
+      try {
+        await db.series.update({
+          where: { id },
+          data: {
+            ...(typeof body.title === "string" ? { title: body.title } : {}),
+            ...(typeof body.tagline === "string"
+              ? { tagline: body.tagline }
+              : {}),
+            ...(typeof body.settingDetail === "string"
+              ? { settingDetail: body.settingDetail }
+              : {}),
+            ...(Array.isArray(body.themes)
+              ? { themesJson: JSON.stringify(body.themes) }
+              : {}),
+          },
+        });
+      } catch (dbErr) {
+        console.warn("[PATCH /api/series/[id]] Postgres unavailable:", dbErr);
+      }
+    }
 
     const updated = await getFullSeriesById(id);
     return NextResponse.json({ series: updated });
@@ -61,7 +71,16 @@ export async function DELETE(
 ) {
   try {
     const { id } = await context.params;
-    await prisma.series.delete({ where: { id } });
+    const db = getPrismaClient();
+    if (db) {
+      try {
+        await db.series.delete({ where: { id } });
+        return NextResponse.json({ deleted: true });
+      } catch {
+        // Fallback to memory store deletion
+      }
+    }
+    memoryStore.deleteSeries(id);
     return NextResponse.json({ deleted: true });
   } catch (error) {
     console.error("DELETE /api/series/[id] failed:", error);
