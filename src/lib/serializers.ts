@@ -51,6 +51,7 @@ export function serializeCharacter(row: any): CharacterDTO {
     baggage: row.baggage,
     visualDescription: row.visualDescription ?? "",
     portraitUrl: row.portraitUrl ?? null,
+    voiceName: row.voiceName ?? "Zephyr",
     voicePitch: row.voicePitch ?? 1.0,
     voiceRate: row.voiceRate ?? 1.04,
     avatarConfig: safeJsonParse<AvatarConfig>(
@@ -106,6 +107,7 @@ export function serializeScene(row: any): SceneDTO {
     stageDirection: row.stageDirection,
     visualPrompt: row.visualPrompt ?? "",
     videoUrl: row.videoUrl ?? null,
+    audioUrl: row.audioUrl ?? null,
     durationSeconds: row.durationSeconds,
     featuredCharIds: safeJsonParse<string[]>(row.featuredCharIdsJson, []),
     lines: Array.isArray(row.lines)

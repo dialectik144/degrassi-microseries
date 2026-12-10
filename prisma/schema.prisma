@@ -48,8 +48,9 @@ model Character {
   flaw              String
   familyPressure    String
   baggage           String
-  visualDescription String   @default("") // Locked appearance spec for Imagen/Veo consistency
+  visualDescription String   @default("") // Locked appearance spec for Imagen/Omni consistency
   portraitUrl       String?  // Real Imagen 3 9:16 portrait path
+  voiceName         String   @default("Zephyr") // Gemini TTS prebuilt voice: Zephyr | Puck | Kore | Fenrir
   voicePitch        Float    @default(1.0)
   voiceRate         Float    @default(1.04)
   avatarConfigJson  String
@@ -116,14 +117,15 @@ model Scene {
   episodeId           String
   sceneOrder          Int
   beatType            String  // COLD_OPEN | A_PLOT | B_PLOT | CONVERGENCE | CLIFFHANGER
-  locationKey         String  // HALLWAY | MEDIA_LAB | CAFETERIA | BLEACHERS | LOCKER_ROOM | STAIRWELL | GROUP_CHAT | BAND_ROOM | BUS_STOP | COUNSELOR_OFFICE
+  locationKey         String  // HALLWAY | BEDROOM | MEDIA_LAB | CAFETERIA | BLEACHERS | LOCKER_ROOM | STAIRWELL | GROUP_CHAT | BAND_ROOM | BUS_STOP | COUNSELOR_OFFICE
   locationTag         String
   timeOfDay           String  // MORNING | MIDDAY | AFTERNOON | GOLDEN_HOUR | NIGHT
   cameraMotion        String  // PAN_LEFT | PAN_RIGHT | ZOOM_IN | ZOOM_OUT | HANDHELD_PUSH | STATIC_TENSION
   mood                String  // FLUORESCENT_TENSE | WARM_AWKWARD | COLD_EXPOSURE | LOCKER_SHADOW | GROUP_CHAT_GLOW | CLIFFHANGER_RED
   stageDirection      String
-  visualPrompt        String  @default("") // Veo 3.0 prompt for 9:16 vertical video generation
-  videoUrl            String? // Real Veo 3.0 9:16 MP4 path (e.g. /generated/.../ep1-sc1.mp4)
+  visualPrompt        String  @default("")
+  videoUrl            String? // Real 9:16 MP4 path (uploaded or generated)
+  audioUrl            String? // Gemini 2.5 Flash Preview TTS WAV/MP3 audio path or data URI
   durationSeconds     Float
   featuredCharIdsJson String  @default("[]")
 

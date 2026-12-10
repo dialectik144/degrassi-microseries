@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Coins,
   Crown,
+  Film,
   Heart,
   Layers,
   Lock,
@@ -18,14 +19,15 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import type { EpisodeDTO, SeriesDTO } from "@/types/studio";
+import type { CharacterDTO, EpisodeDTO, SeriesDTO } from "@/types/studio";
 import { CinematicArtCanvas } from "@/components/CinematicArtCanvas";
 import {
   computeEpisodeTimeline,
   formatTimecode,
   VIDEO_FPS,
 } from "@/remotion/constants";
-import { mediaProvider } from "@/services/mediaProvider";
+
+const GEMINI_TTS_VOICES = ["Zephyr", "Puck", "Kore", "Fenrir"] as const;
 
 interface ShortsPlayerProps {
   series: SeriesDTO;
@@ -43,6 +45,12 @@ interface ShortsPlayerProps {
   onUnlockEpisode: (seriesId: string, epNum: number, cost: number) => Promise<boolean>;
   onEarnAdCoins: () => void;
   onOpenVip: () => void;
+  onOpenEditor: () => void;
+  onSceneMediaUpdated: (
+    seriesId: string,
+    sceneId: string,
+    patch: { videoUrl?: string | null; audioUrl?: string | null }
+  ) => void;
   onBackHome: () => void;
   onNextSeries: () => void;
   onToast: (msg: string) => void;
@@ -71,6 +79,8 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
   onUnlockEpisode,
   onEarnAdCoins,
   onOpenVip,
+  onOpenEditor,
+  onSceneMediaUpdated,
   onBackHome,
   onNextSeries,
   onToast,
@@ -94,14 +104,32 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
   const [unlocking, setUnlocking] = useState(false);
 
   const lastTickRef = useRef<number>(0);
-  const lastLineIdRef = useRef<string | null>(null);
-  const lastSceneIdRef = useRef<string | null>(null);
-  const voice = useMemo(() => mediaProvider.getVoice(), []);
+  const sceneAudioRef = useRef<HTMLAudioElement | null>(null);
+  const lastAudioSceneIdRef = useRef<string | null>(null);
+  const attemptedTtsScenesRef = useRef<Set<string>>(new Set());
+  const ttsKeyUnavailableRef = useRef<boolean>(false);
 
   const charMap = useMemo(
     () => new Map(series.characters.map((c) => [c.id, c])),
     [series.characters]
   );
+
+  const charVoiceMap = useMemo(() => {
+    const map = new Map<string, string>();
+    series.characters.forEach((c, idx) => {
+      const assigned =
+        c.voiceName || GEMINI_TTS_VOICES[idx % GEMINI_TTS_VOICES.length];
+      map.set(c.id, assigned);
+      map.set(c.name.toLowerCase(), assigned);
+    });
+    return map;
+  }, [series.characters]);
+
+  const stopSceneAudio = () => {
+    if (sceneAudioRef.current) {
+      sceneAudioRef.current.pause();
+    }
+  };
 
   const isEpUnlocked = (epNum: number) => {
     if (epNum <= 5 || isVip) return true;
@@ -110,13 +138,14 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
 
   // Reset playback when series or episode changes
   useEffect(() => {
-    voice.stopAll();
+    stopSceneAudio();
+    lastAudioSceneIdRef.current = null;
     setFrame(0);
     setPlaying(true);
-    lastLineIdRef.current = null;
-    lastSceneIdRef.current = null;
-    return () => voice.stopAll();
-  }, [series.id, episodeNumber, voice]);
+    return () => {
+      stopSceneAudio();
+    };
+  }, [series.id, episodeNumber]);
 
   // Smooth 30fps playback engine
   useEffect(() => {
@@ -130,7 +159,6 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
       setFrame((prev) => {
         const next = prev + dt * VIDEO_FPS;
         if (next >= timeline.totalFrames) {
-          // Auto-advance or prompt unlock for next episode
           const nextNum = episodeNumber + 1;
           if (nextNum <= series.totalEpisodes) {
             if (isEpUnlocked(nextNum)) {
@@ -154,56 +182,105 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, timeline, episodeNumber, series.id, series.totalEpisodes, isVip, unlockedKeys]);
 
-  // Sync Web Speech API fallback ONLY when no native MP4 video clip is playing.
-  // When an actual gemini-omni-1.2-flash MP4 video is playing, mute/disable Web Speech
-  // so the video's native synchronized dialogue & sound effects play cleanly.
-  useEffect(() => {
-    if (!playing || !timeline) return;
-    const f = Math.floor(frame);
-    const activeSc = timeline.scenes.find(
-      (s) => f >= s.startFrame && f < s.endFrame
-    );
+  // Determine active scene / line for current frame
+  const safeFrame = timeline
+    ? Math.min(timeline.totalFrames - 1, Math.max(0, Math.floor(frame)))
+    : 0;
+  const isOutro = timeline ? safeFrame >= timeline.outroStartFrame : false;
+  const activeSceneSlot = timeline
+    ? timeline.scenes.find(
+        (s) => safeFrame >= s.startFrame && safeFrame < s.endFrame
+      ) ?? timeline.scenes[timeline.scenes.length - 1]
+    : null;
+  const currentScene = activeSceneSlot?.scene ?? null;
 
-    if (activeSc?.scene.videoUrl) {
-      voice.stopAll();
+  // Sync Gemini 2.5 Flash Preview TTS WAV/MP3 audio playback (zero browser Web Speech API).
+  // When an uploaded or generated MP4 clip (`videoUrl`) is playing, mute/pause TTS audio
+  // so the video clip's native audio track plays cleanly.
+  useEffect(() => {
+    const audioEl = sceneAudioRef.current;
+    if (!audioEl) return;
+
+    if (!playing || !voiceEnabled || isOutro || !currentScene || currentScene.videoUrl) {
+      audioEl.pause();
       return;
     }
 
-    if (!voiceEnabled) return;
-
-    if (activeSc && activeSc.scene.id !== lastSceneIdRef.current) {
-      lastSceneIdRef.current = activeSc.scene.id;
-      voice.playSceneSting(activeSc.scene.beatType);
-    }
-    const activeLn = timeline.allLines.find(
-      (l) => f >= l.startFrame && f < l.endFrame
-    );
-    if (activeLn && activeLn.line.id !== lastLineIdRef.current) {
-      lastLineIdRef.current = activeLn.line.id;
-      const ch = activeLn.line.characterId
-        ? charMap.get(activeLn.line.characterId)
-        : null;
-      voice.speakLine({
-        lineId: activeLn.line.id,
-        speakerLabel: activeLn.line.speakerLabel,
-        text: activeLn.line.text,
-        emotion: activeLn.line.emotion,
-        pitch: ch?.voicePitch ?? 0.94,
-        rate: ch?.voiceRate ?? 1.05,
+    if (currentScene.audioUrl) {
+      const needsLoad =
+        lastAudioSceneIdRef.current !== currentScene.id ||
+        audioEl.getAttribute("data-src") !== currentScene.audioUrl;
+      if (needsLoad) {
+        lastAudioSceneIdRef.current = currentScene.id;
+        audioEl.setAttribute("data-src", currentScene.audioUrl);
+        audioEl.src = currentScene.audioUrl;
+        audioEl.currentTime = 0;
+      }
+      audioEl.muted = false;
+      audioEl.play().catch(() => {
+        // Autoplay may wait for first user gesture on mobile
       });
+      return;
     }
-  }, [frame, playing, voiceEnabled, timeline, voice, charMap]);
 
-  if (!episode || !timeline) return null;
+    // Pause any previous scene's audio while this scene has no audioUrl yet
+    audioEl.pause();
 
-  const safeFrame = Math.min(timeline.totalFrames - 1, Math.max(0, Math.floor(frame)));
-  const isOutro = safeFrame >= timeline.outroStartFrame;
-  const activeSceneSlot =
-    timeline.scenes.find(
-      (s) => safeFrame >= s.startFrame && safeFrame < s.endFrame
-    ) ?? timeline.scenes[timeline.scenes.length - 1];
+    // On-demand Free Tier Gemini TTS synthesis when GEMINI_API_KEY is available on server
+    if (
+      !ttsKeyUnavailableRef.current &&
+      currentScene.lines.length > 0 &&
+      !attemptedTtsScenesRef.current.has(currentScene.id)
+    ) {
+      attemptedTtsScenesRef.current.add(currentScene.id);
+      const turns = currentScene.lines.map((line, idx) => {
+        const speaker = line.speakerLabel || "Character";
+        const voiceName =
+          (line.characterId ? charVoiceMap.get(line.characterId) : undefined) ??
+          charVoiceMap.get(speaker.toLowerCase()) ??
+          GEMINI_TTS_VOICES[idx % GEMINI_TTS_VOICES.length];
+        return {
+          speaker,
+          voiceName,
+          emotion: line.emotion,
+          text: line.text,
+        };
+      });
 
-  const sc = activeSceneSlot.scene;
+      fetch("/api/scenes/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sceneId: currentScene.id, turns }),
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data.mode === "no_key") {
+            ttsKeyUnavailableRef.current = true;
+            return;
+          }
+          if (data.audioUrl) {
+            onSceneMediaUpdated(series.id, currentScene.id, {
+              audioUrl: data.audioUrl,
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [
+    playing,
+    voiceEnabled,
+    isOutro,
+    currentScene?.id,
+    currentScene?.videoUrl,
+    currentScene?.audioUrl,
+    series.id,
+    charVoiceMap,
+    onSceneMediaUpdated,
+  ]);
+
+  if (!episode || !timeline || !activeSceneSlot || !currentScene) return null;
+
+  const sc = currentScene;
   const sceneProgress =
     (safeFrame - activeSceneSlot.startFrame) /
     Math.max(1, activeSceneSlot.durationInFrames);
@@ -229,13 +306,22 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
     Math.floor(lineProgress * words.length)
   );
 
-  // Determine which silhouette slot (left=0, right=1) is speaking
+  // Resolve up to 2 featured characters for the multi-layer illustrated 9:16 scene
   const featured = sc.featuredCharIds.slice(0, 2);
+  const featuredChars: CharacterDTO[] = featured
+    .map((id) => charMap.get(id))
+    .filter((c): c is CharacterDTO => Boolean(c));
+  if (featuredChars.length === 0 && series.characters.length > 0) {
+    featuredChars.push(...series.characters.slice(0, 2));
+  }
+
   let speakerSlot: 0 | 1 | -1 = -1;
   if (activeLine?.characterId) {
-    const idx = featured.indexOf(activeLine.characterId);
+    const idx = featuredChars.findIndex((c) => c.id === activeLine.characterId);
     if (idx === 0) speakerSlot = 0;
     else if (idx === 1) speakerSlot = 1;
+  } else if (activeLine && featuredChars.length > 0) {
+    speakerSlot = 0;
   }
 
   const totalProgressPct = (safeFrame / Math.max(1, timeline.totalFrames)) * 100;
@@ -247,7 +333,7 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
       onSelectEpisodeNumber(epNum);
     } else {
       setPlaying(false);
-      voice.stopAll();
+      stopSceneAudio();
       setLockedPromptEp(epNum);
     }
   };
@@ -280,19 +366,21 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     const targetFrame = Math.floor(ratio * timeline.totalFrames);
-    voice.stopAll();
-    lastLineIdRef.current = null;
-    lastSceneIdRef.current = null;
+    stopSceneAudio();
+    lastAudioSceneIdRef.current = null;
     setFrame(targetFrame);
   };
 
   return (
     <div className="relative w-full h-dvh bg-[#060608] overflow-hidden select-none">
+      {/* Hidden Gemini 2.5 Flash Preview TTS Audio Player */}
+      <audio ref={sceneAudioRef} playsInline className="hidden" />
+
       {/* Tap stage to toggle play/pause */}
       <div
         onClick={() => {
           setPlaying((p) => {
-            if (p) voice.stopAll();
+            if (p) stopSceneAudio();
             return !p;
           });
         }}
@@ -379,7 +467,9 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
                 progress={sceneProgress}
                 timeSec={safeFrame / VIDEO_FPS}
                 speakerSlot={speakerSlot}
-                duoShot={featured.length >= 2}
+                duoShot={featuredChars.length >= 2}
+                isTalking={playing && !isOutro && Boolean(activeLine)}
+                featuredCharacters={featuredChars}
               />
             )}
 
@@ -450,7 +540,7 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
       </div>
 
       {/* Right-Side BlinkDrama / TikTok Floating Action Rail */}
-      <div className="absolute right-2.5 bottom-44 z-20 flex flex-col items-center gap-3.5">
+      <div className="absolute right-2.5 bottom-44 z-20 flex flex-col items-center gap-3">
         <button
           id="shorts-like-btn"
           type="button"
@@ -502,6 +592,24 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
         </button>
 
         <button
+          id="shorts-editor-btn"
+          type="button"
+          onClick={() => {
+            setPlaying(false);
+            stopSceneAudio();
+            onOpenEditor();
+          }}
+          className="flex flex-col items-center gap-1 cursor-pointer"
+        >
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 backdrop-blur-md border border-[#F5C518]/35 text-[#F5C518]">
+            <Film className="h-5 w-5" />
+          </span>
+          <span className="text-[11px] font-semibold text-[#F5C518] drop-shadow">
+            Clips
+          </span>
+        </button>
+
+        <button
           type="button"
           onClick={() => {
             if (navigator.clipboard) {
@@ -513,17 +621,17 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
           }}
           className="flex flex-col items-center gap-1 cursor-pointer"
         >
-          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-white">
-            <Share2 className="h-5 w-5" />
-          </span>
-          <span className="text-[11px] font-semibold text-white drop-shadow">
-            Share
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-white">
+            <Share2 className="h-4 w-4" />
           </span>
         </button>
 
         <button
           type="button"
-          onClick={onToggleVoice}
+          onClick={() => {
+            if (voiceEnabled) stopSceneAudio();
+            onToggleVoice();
+          }}
           className="flex flex-col items-center gap-1 cursor-pointer"
         >
           <span
@@ -552,6 +660,15 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
               <span className="font-mono-code text-[10px] uppercase text-white/75">
                 {activeLine.emotion}
               </span>
+              {sc.videoUrl ? (
+                <span className="rounded bg-[#10B981]/20 border border-[#10B981]/40 px-1.5 py-0.5 font-mono-code text-[9px] font-bold text-[#6EE7B7]">
+                  MP4 CLIP
+                </span>
+              ) : sc.audioUrl ? (
+                <span className="rounded bg-[#F5C518]/20 border border-[#F5C518]/40 px-1.5 py-0.5 font-mono-code text-[9px] font-bold text-[#FDE68A]">
+                  GEMINI TTS
+                </span>
+              ) : null}
             </div>
 
             <div className="rounded-xl bg-black/72 backdrop-blur-md border border-white/10 px-3.5 py-2.5 shadow-2xl">
@@ -607,7 +724,7 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
               type="button"
               onClick={() => {
                 setPlaying((p) => {
-                  if (p) voice.stopAll();
+                  if (p) stopSceneAudio();
                   return !p;
                 });
               }}
@@ -678,9 +795,24 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
               </button>
             </div>
 
-            <p className="text-xs text-white/75 leading-relaxed">
-              {series.tagline}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-white/75 leading-relaxed flex-1">
+                {series.tagline}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDrawer(false);
+                  setPlaying(false);
+                  stopSceneAudio();
+                  onOpenEditor();
+                }}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-[#F5C518]/15 border border-[#F5C518]/40 px-3 py-1.5 text-[11px] font-bold text-[#F5C518] cursor-pointer"
+              >
+                <Film className="h-3.5 w-3.5" />
+                Edit Scenes / MP4
+              </button>
+            </div>
 
             {/* Episode Number Grid */}
             <div className="grid grid-cols-5 gap-2 overflow-y-auto pr-1 py-1">

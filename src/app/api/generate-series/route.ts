@@ -2,31 +2,33 @@ import { NextResponse } from "next/server";
 import { getPrismaClient, hasDatabaseUrl } from "@/lib/prisma";
 import {
   AI_MODELS,
+  GEMINI_TTS_VOICES,
   hasGeminiApiKey,
   runUnifiedSeriesPipeline,
 } from "@/services/aiPipeline";
 import type { PosterThemeKey } from "@/types/studio";
 
 /**
- * Safe server-side capability check — NEVER exposes GEMINI_API_KEY or DATABASE_URL to the browser.
+ * Safe server-side capability check — NEVER exposes GEMINI_API_KEY or DATABASE_URL.
  */
 export async function GET() {
   return NextResponse.json({
     hasGeminiKey: hasGeminiApiKey(),
     hasDatabase: hasDatabaseUrl(),
+    freeTierReady: true,
     models: AI_MODELS,
-    fallbackEngine: "CinematicArtCanvas + Procedural Degrassi Engine ($0)",
+    ttsVoices: GEMINI_TTS_VOICES,
+    fallbackEngine:
+      "Multi-Layer Illustrated 9:16 Canvas + Gemini 2.5 Flash Preview TTS ($0 Free Tier)",
   });
 }
 
 /**
- * Unified 4-step AI series generation endpoint:
- * 1. Gemini 2.5 Flash structured JSON script
- * 2. Imagen 3 dramatic 2:3 cover poster
- * 3. Imagen 3 consistent 9:16 character portraits
- * 4. Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`) 9:16 vertical scene videos
- *    via the `@google/genai` Interactions API with native synchronized speech & SFX.
- * Automatically falls back to $0 procedural rendering and in-memory persistence if keys/DB are absent.
+ * $0 Free Tier Unified Series Pipeline:
+ * 1. Gemini 2.5 Flash structured drama script (Free Tier)
+ * 2. Gemini 2.5 Flash Preview TTS multi-speaker voice acting (Zephyr, Puck, Kore, Fenrir — Free Tier WAV)
+ * 3. Optional Imagen 3 poster/portraits (falls back seamlessly to Illustrated 9:16 Drama Canvas)
+ * 4. Optional Full AI Video Mode (`gemini-omni-1.2-flash` Interactions API — defaults OFF for $0 billing)
  */
 export async function POST(request: Request) {
   try {
@@ -38,10 +40,10 @@ export async function POST(request: Request) {
           ? `A high-stakes realistic teen drama titled "${body.title.trim()}" about secrets, betrayal, and class divide.`
           : "An anonymous group chat leaks a scholarship student's family secret right before prom night.";
 
-    const fullAiVideoMode =
-      body.fullAiVideoMode !== undefined
-        ? Boolean(body.fullAiVideoMode)
-        : body.generateVideos !== false;
+    // Default to $0 Free Tier (fullAiVideoMode = false) unless explicitly requested
+    const fullAiVideoMode = Boolean(
+      body.fullAiVideoMode === true || body.generateVideos === true
+    );
 
     const { series, report } = await runUnifiedSeriesPipeline(
       getPrismaClient(),
@@ -56,6 +58,7 @@ export async function POST(request: Request) {
           typeof body.episodeCount === "number" ? body.episodeCount : 3,
         totalEpisodes:
           typeof body.totalEpisodes === "number" ? body.totalEpisodes : 25,
+        generateTts: body.generateTts !== false,
         generateVideos: fullAiVideoMode,
         maxVideoScenes:
           typeof body.maxVideoScenes === "number" ? body.maxVideoScenes : 4,

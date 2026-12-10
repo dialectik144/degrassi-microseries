@@ -7,6 +7,7 @@ export type BeatType =
 
 export type LocationKey =
   | "HALLWAY"
+  | "BEDROOM"
   | "MEDIA_LAB"
   | "CAFETERIA"
   | "BLEACHERS"
@@ -101,6 +102,7 @@ export interface CharacterDTO {
   baggage: string;
   visualDescription: string;
   portraitUrl: string | null;
+  voiceName?: string;
   voicePitch: number;
   voiceRate: number;
   avatarConfig: AvatarConfig;
@@ -144,6 +146,7 @@ export interface SceneDTO {
   stageDirection: string;
   visualPrompt: string;
   videoUrl: string | null;
+  audioUrl?: string | null;
   durationSeconds: number;
   featuredCharIds: string[];
   lines: DialogueLineDTO[];
@@ -249,6 +252,7 @@ export interface SeriesSummaryDTO {
 
 export const LOCATION_LABELS: Record<LocationKey, string> = {
   HALLWAY: "Main Hallway & Lockers",
+  BEDROOM: "Late-Night Bedroom",
   MEDIA_LAB: "Media Immersion Lab",
   CAFETERIA: "Cafeteria / Commons",
   BLEACHERS: "Football Bleachers",

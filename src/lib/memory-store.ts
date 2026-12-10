@@ -575,6 +575,34 @@ export const memoryStore = {
     return store.catalog.length < before;
   },
 
+  updateSceneMedia(
+    sceneId: string,
+    patch: { videoUrl?: string | null; audioUrl?: string | null }
+  ): SceneDTO | null {
+    for (const s of getStore().catalog) {
+      for (const ep of s.episodes) {
+        const sc = ep.scenes.find((item) => item.id === sceneId);
+        if (sc) {
+          if (patch.videoUrl !== undefined) sc.videoUrl = patch.videoUrl;
+          if (patch.audioUrl !== undefined) sc.audioUrl = patch.audioUrl;
+          return sc;
+        }
+      }
+    }
+    return null;
+  },
+
+  updateEpisode(episodeId: string, updated: EpisodeDTO): EpisodeDTO | null {
+    for (const s of getStore().catalog) {
+      const idx = s.episodes.findIndex((e) => e.id === episodeId);
+      if (idx >= 0) {
+        s.episodes[idx] = updated;
+        return s.episodes[idx];
+      }
+    }
+    return null;
+  },
+
   reset(): SeriesDTO[] {
     globalForMemory.__blinkDramaMemoryStore = {
       catalog: buildInitialMemoryCatalog(),

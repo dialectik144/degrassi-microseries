@@ -38,8 +38,9 @@ yarn-error.log*
 /prisma/*.db
 /prisma/*.db-journal
 
-# locally generated AI posters/portraits/videos
+# locally generated AI posters/portraits/videos & user-uploaded MP4 clips
 /public/generated/
+/public/uploads/
 
 # vercel
 .vercel

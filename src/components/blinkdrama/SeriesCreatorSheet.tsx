@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Cpu, Film, ImageIcon, Sparkles, Video, X } from "lucide-react";
+import { Cpu, Film, Mic, Sparkles, Video, X } from "lucide-react";
 import {
   CORE_THEMES,
   STUDIO_SETTINGS,
@@ -34,7 +34,7 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
     "Class Divide",
     "Loyalty & Betrayal",
   ]);
-  const [generateVideos, setGenerateVideos] = useState(true);
+  const [generateVideos, setGenerateVideos] = useState(false);
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [activeStepIdx, setActiveStepIdx] = useState(0);
@@ -57,8 +57,8 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
       return;
     }
     const timer = setInterval(() => {
-      setActiveStepIdx((prev) => (prev < 3 ? prev + 1 : prev));
-    }, 3800);
+      setActiveStepIdx((prev) => (prev < 2 ? prev + 1 : prev));
+    }, 3200);
     return () => clearInterval(timer);
   }, [submitting]);
 
@@ -116,15 +116,30 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
     }
   };
 
-  const pipelineSteps = [
-    { label: "Gemini 2.5 Flash — Degrassi Script JSON", icon: Film },
-    { label: "Imagen 3 — Dramatic 2:3 Cover Poster", icon: ImageIcon },
-    { label: "Imagen 3 — Consistent 9:16 Cast Portraits", icon: Sparkles },
-    {
-      label: "Gemini Omni 1.2 Flash — 9:16 Video + Native Speech & SFX",
-      icon: Video,
-    },
-  ];
+  const pipelineSteps = generateVideos
+    ? [
+        { label: "Gemini 2.5 Flash — Degrassi Script JSON", icon: Film },
+        {
+          label: "Gemini 2.5 Flash TTS — Multi-Speaker Voice Acting",
+          icon: Mic,
+        },
+        {
+          label: "Paid Billing Media — Imagen 3 & Gemini Omni 1.2 Video",
+          icon: Video,
+        },
+      ]
+    : [
+        { label: "Gemini 2.5 Flash — Degrassi Script JSON ($0)", icon: Film },
+        {
+          label:
+            "Gemini 2.5 Flash TTS — Zephyr, Puck, Kore, Fenrir WAV ($0)",
+          icon: Mic,
+        },
+        {
+          label: "Multi-Layer Illustrated 9:16 Drama Scenes + Ken Burns ($0)",
+          icon: Sparkles,
+        },
+      ];
 
   return (
     <div
@@ -139,7 +154,7 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
         <div className="flex items-start justify-between">
           <div>
             <span className="font-mono-code text-[10px] font-bold uppercase tracking-widest text-[#F5C518]">
-              UNIFIED GOOGLE GEN AI STUDIO
+              $0 FREE TIER GOOGLE GEN AI STUDIO
             </span>
             <h2 className="text-lg font-extrabold text-white mt-0.5">
               Generate New Vertical Drama
@@ -168,8 +183,8 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
             {hasGeminiKey === null
               ? "Checking server AI pipeline..."
               : hasGeminiKey
-                ? "GEMINI_API_KEY active — Gemini + Imagen + Omni 1.2 Video"
-                : "Zero-Cost Fallback Mode ($0 · CinematicArtCanvas)"}
+                ? "$0 Free Tier Active — Gemini 2.5 Flash Script + Multi-Speaker TTS"
+                : "Offline $0 Mode — Illustrated 9:16 Scenes (Add GEMINI_API_KEY for Free TTS)"}
           </span>
         </div>
 
@@ -242,13 +257,13 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
               onChange={(e) => setGenerateVideos(e.target.checked)}
               className="accent-[#F5C518]"
             />
-            <span>Full AI Video Mode</span>
+            <span>Full AI Video (Paid)</span>
           </label>
         </div>
 
         <div>
           <span className="block text-[11px] font-semibold text-[#8E8E93] mb-1.5">
-            Fallback Color Grade &amp; Mood
+            Illustrated Color Grade &amp; Mood
           </span>
           <div className="grid grid-cols-3 gap-1.5">
             {PALETTE_KEYS.slice(0, 6).map((pk) => {
@@ -305,7 +320,7 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
           </div>
         </div>
 
-        {/* Live 4-step pipeline indicator while generating */}
+        {/* Live pipeline indicator while generating */}
         {submitting && (
           <div className="rounded-xl border border-[#F5C518]/30 bg-[#0D0D0F] p-3 space-y-2">
             {pipelineSteps.map((st, idx) => {
@@ -345,10 +360,12 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
         >
           <Sparkles className="h-4 w-4" />
           {submitting
-            ? "Running AI Studio Pipeline..."
+            ? "Generating Script & Gemini TTS..."
             : hasGeminiKey
-              ? "Generate with Google Gen AI"
-              : "Generate Drama ($0 Fallback Mode)"}
+              ? generateVideos
+                ? "Generate with Paid Video Mode"
+                : "Generate Drama ($0 Free Tier + TTS)"
+              : "Generate Drama ($0 Illustrated Mode)"}
         </button>
       </form>
     </div>

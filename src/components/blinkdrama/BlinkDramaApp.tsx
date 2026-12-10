@@ -23,11 +23,13 @@ import {
 import {
   BLINK_CATEGORIES,
   type BlinkCategory,
+  type EpisodeDTO,
   type SeriesDTO,
 } from "@/types/studio";
 import { CinematicArtCanvas } from "@/components/CinematicArtCanvas";
 import { ShortsPlayer } from "./ShortsPlayer";
 import { SeriesCreatorSheet } from "./SeriesCreatorSheet";
+import { EpisodeEditorSheet } from "./EpisodeEditorSheet";
 import { mediaProvider } from "@/services/mediaProvider";
 
 type BottomTab = "shorts" | "home" | "rewards" | "mylist" | "profile";
@@ -75,6 +77,7 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
 
   // Modals & Toasts
   const [showCreator, setShowCreator] = useState(false);
+  const [showEditor, setShowEditor] = useState(false);
   const [showVipModal, setShowVipModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -182,7 +185,12 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
 
   const handleSeriesCreated = (
     created: SeriesDTO,
-    report?: { mode?: string; poster?: string; generatedVideoCount?: number }
+    report?: {
+      mode?: string;
+      poster?: string;
+      generatedVideoCount?: number;
+      generatedAudioCount?: number;
+    }
   ) => {
     setCatalog((prev) => [created, ...prev]);
     setSavedIds((prev) => [created.id, ...prev]);
@@ -190,13 +198,60 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
     setPlayingEpisodeNum(1);
     setActiveTab("shorts");
     if (report?.mode === "google_genai") {
-      showToast(
-        `AI Premiere: "${created.title}" (${report.generatedVideoCount ?? 0} Omni 1.2 clips)!`
-      );
+      if ((report.generatedVideoCount ?? 0) > 0) {
+        showToast(
+          `AI Premiere: "${created.title}" (${report.generatedVideoCount} video clips)!`
+        );
+      } else {
+        showToast(
+          `$0 Free Tier Premiere: "${created.title}" (${report.generatedAudioCount ?? 0} Gemini TTS scenes)!`
+        );
+      }
     } else {
-      showToast(`Premiere ready: "${created.title}" ($0 Fallback Engine)!`);
+      showToast(`Premiere ready: "${created.title}" ($0 Illustrated Engine)!`);
     }
   };
+
+  const handleSceneMediaUpdated = useCallback(
+    (
+      seriesId: string,
+      sceneId: string,
+      patch: { videoUrl?: string | null; audioUrl?: string | null }
+    ) => {
+      setCatalog((prev) =>
+        prev.map((s) => {
+          if (s.id !== seriesId) return s;
+          return {
+            ...s,
+            episodes: s.episodes.map((ep) => ({
+              ...ep,
+              scenes: ep.scenes.map((sc) =>
+                sc.id === sceneId ? { ...sc, ...patch } : sc
+              ),
+            })),
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const handleEpisodeUpdated = useCallback(
+    (seriesId: string, updated: EpisodeDTO) => {
+      setCatalog((prev) =>
+        prev.map((s) => {
+          if (s.id !== seriesId) return s;
+          return {
+            ...s,
+            episodes: s.episodes.map((ep) =>
+              ep.id === updated.id ? updated : ep
+            ),
+          };
+        })
+      );
+    },
+    []
+  );
 
   const handleNextSeries = () => {
     if (catalog.length <= 1) return;
@@ -225,21 +280,16 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
             isVip={isVip}
             unlockedKeys={unlockedKeys}
             voiceEnabled={voiceEnabled}
-            onToggleVoice={() => {
-              const next = !voiceEnabled;
-              setVoiceEnabled(next);
-              if (!next) mediaProvider.getVoice().stopAll();
-            }}
+            onToggleVoice={() => setVoiceEnabled((v) => !v)}
             onToggleLike={handleToggleLike}
             onToggleSave={handleToggleSave}
             onSelectEpisodeNumber={setPlayingEpisodeNum}
             onUnlockEpisode={handleUnlockEpisode}
             onEarnAdCoins={handleEarnAdCoins}
             onOpenVip={() => setShowVipModal(true)}
-            onBackHome={() => {
-              mediaProvider.getVoice().stopAll();
-              setActiveTab("home");
-            }}
+            onOpenEditor={() => setShowEditor(true)}
+            onSceneMediaUpdated={handleSceneMediaUpdated}
+            onBackHome={() => setActiveTab("home")}
             onNextSeries={handleNextSeries}
             onToast={showToast}
           />
@@ -647,9 +697,9 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
                     <VolumeX className="h-4 w-4 text-[#8E8E93]" />
                   )}
                   <div>
-                    <div className="font-bold text-white">Auto Voiceover Audio</div>
+                    <div className="font-bold text-white">Gemini TTS Voice Acting</div>
                     <div className="text-[11px] text-[#8E8E93]">
-                      Web Speech API dialogue + tension stings
+                      Gemini 2.5 Flash TTS (Zephyr, Puck, Kore, Fenrir)
                     </div>
                   </div>
                 </div>
@@ -670,15 +720,14 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-white flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5 text-[#F5C518]" />
-                    Media Provider Engine
+                    Free Tier AI Engine
                   </span>
                   <span className="font-mono-code text-[10px] text-[#10B981] font-bold">
-                    PHASE 1 · $0.00
+                    $0 FREE TIER
                   </span>
                 </div>
                 <p className="text-[11px] text-[#8E8E93]">
-                  {providerCfg.imageEngine} · Ready for Phase 2 API swap in{" "}
-                  <code className="text-white/80">src/services/mediaProvider.ts</code>.
+                  Illustrated 9:16 Scenes + Gemini 2.5 Flash TTS + Custom MP4 Clip Uploads ({providerCfg.imageEngine}).
                 </p>
               </div>
             </div>
@@ -707,10 +756,7 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
                 key={item.id}
                 id={`tab-${item.id}`}
                 type="button"
-                onClick={() => {
-                  if (item.id !== "shorts") mediaProvider.getVoice().stopAll();
-                  setActiveTab(item.id);
-                }}
+                onClick={() => setActiveTab(item.id)}
                 className={`flex flex-col items-center justify-center gap-0.5 py-1 transition cursor-pointer ${
                   active ? "text-[#F5C518]" : "text-[#8E8E93] hover:text-white"
                 }`}
@@ -728,6 +774,19 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
           onClose={() => setShowCreator(false)}
           onCreated={handleSeriesCreated}
         />
+
+        {/* Episode Scene Editor & Upload MP4 Clip Sheet */}
+        {activePlayingSeries && (
+          <EpisodeEditorSheet
+            open={showEditor}
+            series={activePlayingSeries}
+            episodeNumber={playingEpisodeNum}
+            onClose={() => setShowEditor(false)}
+            onSceneMediaUpdated={handleSceneMediaUpdated}
+            onEpisodeUpdated={handleEpisodeUpdated}
+            onToast={showToast}
+          />
+        )}
 
         {/* Premium Member VIP Modal */}
         {showVipModal && (

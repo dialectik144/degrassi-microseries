@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Braces,
   ChevronDown,
@@ -14,6 +14,8 @@ import {
   Save,
   Sparkles,
   Trash2,
+  Upload,
+  Video,
 } from "lucide-react";
 import {
   BEAT_LABELS,
@@ -78,7 +80,9 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
   const [expandedSceneIds, setExpandedSceneIds] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [uploadingSceneId, setUploadingSceneId] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  const clipInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   useEffect(() => {
     if (sourceEpisode) {
@@ -679,6 +683,62 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
                     </button>
 
                     <div className="flex items-center gap-1.5">
+                      <input
+                        ref={(el) => {
+                          clipInputRefs.current[scene.id] = el;
+                        }}
+                        type="file"
+                        accept="video/mp4,video/webm"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          setUploadingSceneId(scene.id);
+                          try {
+                            const fd = new FormData();
+                            fd.append("file", file);
+                            const res = await fetch(
+                              `/api/scenes/${scene.id}/upload-clip`,
+                              { method: "POST", body: fd }
+                            );
+                            const data = await res.json();
+                            if (!res.ok || !data.videoUrl) {
+                              throw new Error(data.error || "Upload failed");
+                            }
+                            updateScene(sIdx, { videoUrl: data.videoUrl });
+                            onToast(
+                              `Uploaded MP4 clip for Scene ${scene.sceneOrder}!`
+                            );
+                          } catch {
+                            const localUrl = URL.createObjectURL(file);
+                            updateScene(sIdx, { videoUrl: localUrl });
+                            onToast(
+                              `Attached local MP4 clip to Scene ${scene.sceneOrder}`
+                            );
+                          } finally {
+                            setUploadingSceneId(null);
+                          }
+                        }}
+                      />
+                      {scene.videoUrl && (
+                        <span className="inline-flex items-center gap-1 rounded bg-[#3BA56D]/20 px-2 py-1 font-mono-script text-[10px] font-bold text-[#66D198]">
+                          <Video className="h-3 w-3" /> MP4
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={uploadingSceneId === scene.id}
+                        onClick={() => clipInputRefs.current[scene.id]?.click()}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-2.5 py-1 text-[11px] font-semibold text-[#F5C669] hover:bg-[#E5A93B]/20 cursor-pointer disabled:opacity-50"
+                      >
+                        <Upload className="h-3 w-3" />
+                        {uploadingSceneId === scene.id
+                          ? "Uploading..."
+                          : scene.videoUrl
+                            ? "Replace MP4"
+                            : "Upload MP4 Clip"}
+                      </button>
                       <button
                         type="button"
                         onClick={() => deleteScene(sIdx)}

@@ -15,9 +15,13 @@ import { DEFAULT_AVATAR_CONFIG } from "@/lib/serializers";
 
 export const AI_MODELS = {
   script: "gemini-2.5-flash",
+  tts: "gemini-2.5-flash-preview-tts",
   image: "imagen-3.0-generate-002",
   video: "gemini-omni-1.2-flash",
 } as const;
+
+export const GEMINI_TTS_VOICES = ["Zephyr", "Puck", "Kore", "Fenrir"] as const;
+export type GeminiTtsVoice = (typeof GEMINI_TTS_VOICES)[number];
 
 export interface GenerateSeriesPipelineInput {
   premise: string;
@@ -27,13 +31,19 @@ export interface GenerateSeriesPipelineInput {
   posterTheme?: PosterThemeKey;
   episodeCount?: number; // playable episodes to generate (default 3, max 5)
   totalEpisodes?: number; // catalog total listed episodes (e.g. 25)
-  generateVideos?: boolean; // Full AI Video Mode via gemini-omni-1.2-flash
-  maxVideoScenes?: number; // default 4 (Episode 1's 4 scenes) for low cost
+  generateVideos?: boolean; // Optional Full AI Video Mode (defaults false for $0 Free Tier)
+  generateTts?: boolean; // Free Tier multi-speaker Gemini TTS (defaults true)
+  maxVideoScenes?: number; // default 4 (Episode 1's 4 scenes) when Full AI Video Mode is on
 }
 
 export interface PipelineStepReport {
   mode: "google_genai" | "procedural_fallback";
   script: "gemini-2.5-flash" | "procedural_fallback";
+  audio:
+    | "gemini-2.5-flash-preview-tts"
+    | "partial_tts"
+    | "skipped"
+    | "none";
   poster: "imagen-3.0-generate-002" | "procedural_fallback";
   portraits: "imagen-3.0-generate-002" | "partial_imagen" | "procedural_fallback";
   videos:
@@ -41,6 +51,7 @@ export interface PipelineStepReport {
     | "partial_omni"
     | "skipped"
     | "procedural_fallback";
+  generatedAudioCount: number;
   generatedVideoCount: number;
   notes: string[];
 }
@@ -146,6 +157,7 @@ function pickPosterTheme(themeTag: string, requested?: PosterThemeKey): PosterTh
 function sanitizeLocationKey(raw: string): LocationKey {
   const allowed: LocationKey[] = [
     "HALLWAY",
+    "BEDROOM",
     "MEDIA_LAB",
     "CAFETERIA",
     "BLEACHERS",
@@ -158,6 +170,150 @@ function sanitizeLocationKey(raw: string): LocationKey {
   ];
   const up = (raw || "").toUpperCase() as LocationKey;
   return allowed.includes(up) ? up : "HALLWAY";
+}
+
+/**
+ * Wraps Gemini TTS raw 24kHz 16-bit mono PCM audio in a standard 44-byte RIFF/WAVE header
+ * so HTML5 <audio> plays it natively in every browser. If bytes already have RIFF/ID3 headers,
+ * returns them unchanged.
+ */
+export function ensurePlayableAudioBuffer(
+  rawBytes: Buffer,
+  mimeType = "audio/L16;rate=24000"
+): { buffer: Buffer; mimeType: string; ext: string } {
+  const head4 = rawBytes.subarray(0, 4).toString("ascii");
+  if (head4 === "RIFF" || mimeType.includes("wav")) {
+    return { buffer: rawBytes, mimeType: "audio/wav", ext: "wav" };
+  }
+  if (head4.startsWith("ID3") || mimeType.includes("mpeg") || mimeType.includes("mp3")) {
+    return { buffer: rawBytes, mimeType: "audio/mpeg", ext: "mp3" };
+  }
+
+  // Parse sample rate from mimeType if present (Gemini TTS default is 24000 Hz)
+  const rateMatch = /rate=(\d+)/i.exec(mimeType);
+  const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const dataSize = rawBytes.length;
+
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16); // PCM chunk size
+  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataSize, 40);
+
+  return {
+    buffer: Buffer.concat([header, rawBytes]),
+    mimeType: "audio/wav",
+    ext: "wav",
+  };
+}
+
+export interface TtsDialogueTurn {
+  speaker: string;
+  emotion: string;
+  text: string;
+  voiceName?: GeminiTtsVoice;
+}
+
+/**
+ * Generates expressive multi-speaker teen drama voice acting using
+ * `gemini-2.5-flash-preview-tts` (available on Gemini API Free Tier — $0 billing).
+ * Supports Zephyr, Puck, Kore, and Fenrir voices.
+ */
+export async function generateSceneTtsWithGemini(
+  turns: TtsDialogueTurn[],
+  folderSlug: string,
+  fileBaseName: string,
+  existingClient?: GoogleGenAI | null
+): Promise<string | null> {
+  const ai = existingClient ?? getGenAIClient();
+  if (!ai || turns.length === 0) return null;
+
+  // Map distinct speakers to our 4 expressive teen-drama Gemini TTS voices
+  const speakerVoiceMap = new Map<string, GeminiTtsVoice>();
+  for (const turn of turns) {
+    const cleanSpeaker = (turn.speaker || "Narrator").trim();
+    if (!speakerVoiceMap.has(cleanSpeaker)) {
+      const assigned =
+        turn.voiceName && GEMINI_TTS_VOICES.includes(turn.voiceName)
+          ? turn.voiceName
+          : GEMINI_TTS_VOICES[speakerVoiceMap.size % GEMINI_TTS_VOICES.length];
+      speakerVoiceMap.set(cleanSpeaker, assigned);
+    }
+  }
+
+  const speakers = Array.from(speakerVoiceMap.entries()).map(
+    ([speaker, voiceName]) => ({ speaker, voiceName })
+  );
+
+  const scriptLines = turns
+    .map((t) => {
+      const sp = (t.speaker || "Narrator").trim();
+      const emo = (t.emotion || "tense").toLowerCase();
+      return `${sp}: (${emo}, urgent realistic teen drama delivery) ${t.text}`;
+    })
+    .join("\n");
+
+  const ttsPrompt = `Perform the following realistic, grounded teen drama scene with authentic emotion, crisp vertical-drama pacing, and natural conversational cadence:\n\n${scriptLines}`;
+
+  const speechConfig =
+    speakers.length >= 2
+      ? {
+          multiSpeakerVoiceConfig: {
+            speakerVoiceConfigs: speakers.slice(0, 4).map((sp) => ({
+              speaker: sp.speaker,
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: sp.voiceName },
+              },
+            })),
+          },
+        }
+      : {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: speakers[0]?.voiceName ?? "Zephyr",
+            },
+          },
+        };
+
+  const response = await ai.models.generateContent({
+    model: AI_MODELS.tts,
+    contents: ttsPrompt,
+    config: {
+      responseModalities: ["AUDIO"],
+      speechConfig,
+    },
+  });
+
+  // Extract inlineData audio bytes from candidates
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  const audioPart = parts.find((p) => p.inlineData?.data);
+  if (!audioPart?.inlineData?.data) return null;
+
+  const rawBuf = Buffer.from(audioPart.inlineData.data, "base64");
+  const { buffer, mimeType, ext } = ensurePlayableAudioBuffer(
+    rawBuf,
+    audioPart.inlineData.mimeType || "audio/L16;rate=24000"
+  );
+
+  return saveGeneratedAsset(
+    folderSlug,
+    `${fileBaseName}.${ext}`,
+    buffer,
+    mimeType
+  );
 }
 
 function sanitizeCameraMotion(raw: string): CameraMotion {
@@ -562,7 +718,8 @@ function buildInMemorySeriesFromGemini(
   posterUrl: string | null,
   charList: GeminiCharacterOut[],
   portraitUrls: Array<string | null>,
-  videoUrlMap: Map<string, string>
+  videoUrlMap: Map<string, string>,
+  audioUrlMap: Map<string, string>
 ): SeriesDTO {
   const nowIso = new Date().toISOString();
   const sid = `mem-ai-${Date.now().toString(36)}`;
@@ -580,6 +737,7 @@ function buildInMemorySeriesFromGemini(
     baggage: ch.baggage || "Holding an explosive secret.",
     visualDescription: ch.visualDescription || "",
     portraitUrl: portraitUrls[i] ?? null,
+    voiceName: GEMINI_TTS_VOICES[i % GEMINI_TTS_VOICES.length],
     voicePitch: [1.08, 0.9, 1.15][i % 3],
     voiceRate: 1.05,
     avatarConfig: {
@@ -644,6 +802,7 @@ function buildInMemorySeriesFromGemini(
           stageDirection: sc.stageDirection || sc.visualPrompt || "",
           visualPrompt: sc.visualPrompt || "",
           videoUrl: videoUrlMap.get(`${epNum}:${sIdx}`) ?? null,
+          audioUrl: audioUrlMap.get(`${epNum}:${sIdx}`) ?? null,
           durationSeconds: 6,
           featuredCharIds: featuredIds,
           lines: [
@@ -688,7 +847,7 @@ function buildInMemorySeriesFromGemini(
 }
 
 // ============================================================================
-// UNIFIED ORCHESTRATOR (Runs Steps 1 -> 4 with Automatic $0 Safe Fallback)
+// UNIFIED ORCHESTRATOR ($0 Free Tier First: Script + Multi-Speaker TTS + Optional Media)
 // ============================================================================
 export async function runUnifiedSeriesPipeline(
   prisma: PrismaClient | null,
@@ -697,9 +856,11 @@ export async function runUnifiedSeriesPipeline(
   const report: PipelineStepReport = {
     mode: "procedural_fallback",
     script: "procedural_fallback",
+    audio: "none",
     poster: "procedural_fallback",
     portraits: "procedural_fallback",
     videos: "procedural_fallback",
+    generatedAudioCount: 0,
     generatedVideoCount: 0,
     notes: [],
   };
@@ -770,7 +931,7 @@ export async function runUnifiedSeriesPipeline(
   // SAFE ZERO-COST FALLBACK when GEMINI_API_KEY is not configured
   if (!ai || !apiKey) {
     report.notes.push(
-      "GEMINI_API_KEY is not set on server — used zero-cost procedural Degrassi engine + CinematicArtCanvas."
+      "GEMINI_API_KEY is not set on server — used zero-cost procedural Degrassi engine + Illustrated CinematicArtCanvas."
     );
     const series = await fallbackProceduralPersist();
     return { series, report };
@@ -778,7 +939,7 @@ export async function runUnifiedSeriesPipeline(
 
   report.mode = "google_genai";
 
-  // STEP 1: Generate Structured Drama Script via Gemini 2.5 Flash
+  // STEP 1: Generate Structured Drama Script via Gemini 2.5 Flash (Free Tier)
   let script: GeminiSeriesScriptOut;
   try {
     script = await generateDramaScriptWithGemini(ai, input);
@@ -791,75 +952,136 @@ export async function runUnifiedSeriesPipeline(
   }
 
   const folderSlug = `${slugify(script.title)}-${Date.now().toString(36)}`;
+  const charList = script.characters.slice(0, 3);
 
-  // STEP 2: Generate Dramatic 2:3 Series Poster via Imagen 3
+  // Assign distinct Gemini TTS voices (Zephyr, Puck, Kore, Fenrir) to characters
+  const charVoiceByFirstName = new Map<string, GeminiTtsVoice>();
+  charList.forEach((c, idx) => {
+    const first = c.name.trim().toLowerCase().split(" ")[0];
+    charVoiceByFirstName.set(first, GEMINI_TTS_VOICES[idx % GEMINI_TTS_VOICES.length]);
+  });
+
+  // STEP 2 (FREE TIER): Multi-Speaker Voice Acting via gemini-2.5-flash-preview-tts
+  const audioUrlMap = new Map<string, string>();
+  const shouldGenTts = input.generateTts !== false;
+  if (!shouldGenTts) {
+    report.audio = "skipped";
+  } else {
+    let totalScenesAttempted = 0;
+    let ttsQuotaHit = false;
+    // Synthesize playable WAV tracks for Episode 1 scenes (and up to 8 scenes total to stay well within Free Tier RPM)
+    for (let eIdx = 0; eIdx < script.episodes.length && !ttsQuotaHit; eIdx++) {
+      const ep = script.episodes[eIdx];
+      const epNum = eIdx + 1;
+      const rawScenes = Array.isArray(ep.scenes) ? ep.scenes : [];
+      for (let sIdx = 0; sIdx < rawScenes.length; sIdx++) {
+        if (totalScenesAttempted >= 8) break;
+        const sc = rawScenes[sIdx];
+        totalScenesAttempted++;
+
+        const firstWord = (sc.speakerName || "").trim().toLowerCase().split(" ")[0];
+        const voiceName =
+          charVoiceByFirstName.get(firstWord) ??
+          GEMINI_TTS_VOICES[sIdx % GEMINI_TTS_VOICES.length];
+
+        const turns: TtsDialogueTurn[] = [
+          {
+            speaker: sc.speakerName || charList[0]?.name || "Lead",
+            emotion: sc.emotion || "TENSE",
+            text: sc.dialogue || sc.cliffhangerHook || "...",
+            voiceName,
+          },
+        ];
+
+        try {
+          const audioUrl = await generateSceneTtsWithGemini(
+            turns,
+            folderSlug,
+            `ep${epNum}-sc${sIdx + 1}`,
+            ai
+          );
+          if (audioUrl) {
+            audioUrlMap.set(`${epNum}:${sIdx}`, audioUrl);
+            report.generatedAudioCount++;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Gemini TTS error";
+          report.notes.push(
+            `Gemini TTS stopped at Ep${epNum} Sc${sIdx + 1} (${msg}).`
+          );
+          if (
+            msg.toLowerCase().includes("quota") ||
+            msg.includes("429") ||
+            msg.includes("403")
+          ) {
+            ttsQuotaHit = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (
+      report.generatedAudioCount > 0 &&
+      report.generatedAudioCount === totalScenesAttempted
+    ) {
+      report.audio = "gemini-2.5-flash-preview-tts";
+    } else if (report.generatedAudioCount > 0) {
+      report.audio = "partial_tts";
+    } else {
+      report.audio = "none";
+    }
+  }
+
+  // STEP 3 (Optional): Dramatic 2:3 Poster & Character Portraits (skip gracefully on Free Tier billing gate)
   let posterUrl: string | null = null;
+  const portraitUrls: Array<string | null> = charList.map(() => null);
+  const portraitBase64s: Array<string | null> = charList.map(() => null);
+
   try {
     posterUrl = await generatePosterWithImagen(ai, folderSlug, script);
     if (posterUrl) {
       report.poster = "imagen-3.0-generate-002";
-    } else {
-      report.notes.push(
-        "Imagen poster returned empty bytes — using CinematicArtCanvas."
-      );
     }
   } catch (err) {
     report.notes.push(
-      `Step 2 poster fallback (${err instanceof Error ? err.message : "quota/error"}) — using CinematicArtCanvas.`
+      `Poster rendered via $0 CinematicArtCanvas (${err instanceof Error ? err.message.slice(0, 72) : "free tier"}).`
     );
   }
 
-  // STEP 3: Generate Consistent 9:16 Character Portraits via Imagen 3
-  const charList = script.characters.slice(0, 3);
-  const portraitUrls: Array<string | null> = [];
-  const portraitBase64s: Array<string | null> = [];
-  let portraitSuccess = 0;
-
-  for (let i = 0; i < charList.length; i++) {
-    try {
-      const portrait = await generateCharacterPortraitWithImagen(
-        ai,
-        folderSlug,
-        i,
-        charList[i]
-      );
-      portraitUrls.push(portrait?.url ?? null);
-      portraitBase64s.push(portrait?.base64 ?? null);
-      if (portrait) portraitSuccess++;
-    } catch (err) {
-      portraitUrls.push(null);
-      portraitBase64s.push(null);
-      report.notes.push(
-        `Step 3 portrait ${i + 1} fallback (${err instanceof Error ? err.message : "quota/error"}).`
-      );
-      if (
-        String(err).toLowerCase().includes("quota") ||
-        String(err).includes("429")
-      ) {
-        while (portraitUrls.length < charList.length) {
-          portraitUrls.push(null);
-          portraitBase64s.push(null);
-        }
+  if (posterUrl) {
+    let portraitSuccess = 0;
+    for (let i = 0; i < charList.length; i++) {
+      try {
+        const portrait = await generateCharacterPortraitWithImagen(
+          ai,
+          folderSlug,
+          i,
+          charList[i]
+        );
+        portraitUrls[i] = portrait?.url ?? null;
+        portraitBase64s[i] = portrait?.base64 ?? null;
+        if (portrait) portraitSuccess++;
+      } catch {
         break;
       }
     }
+    if (portraitSuccess === charList.length && charList.length > 0) {
+      report.portraits = "imagen-3.0-generate-002";
+    } else if (portraitSuccess > 0) {
+      report.portraits = "partial_imagen";
+    }
   }
 
-  if (portraitSuccess === charList.length && charList.length > 0) {
-    report.portraits = "imagen-3.0-generate-002";
-  } else if (portraitSuccess > 0) {
-    report.portraits = "partial_imagen";
-  }
-
-  // STEP 4: Full AI Video Mode via gemini-omni-1.2-flash (Interactions API with native speech & SFX)
+  // STEP 4 (Optional Full AI Video Mode): gemini-omni-1.2-flash via Interactions API
   const videoUrlMap = new Map<string, string>();
-  const shouldGenVideos = input.generateVideos !== false;
+  const shouldGenVideos = Boolean(input.generateVideos);
   const maxVideos = Math.max(0, Math.min(4, input.maxVideoScenes ?? 4));
 
   if (!shouldGenVideos || maxVideos === 0) {
     report.videos = "skipped";
     report.notes.push(
-      "Step 4 Full AI Video Mode skipped — scenes use CinematicArtCanvas + portraits."
+      "$0 Free Tier Mode active — scenes use Multi-Layer Illustrated 9:16 Drama Canvas + Gemini TTS audio (or uploaded MP4 clips)."
     );
   } else {
     let quotaHit = false;
@@ -868,7 +1090,6 @@ export async function runUnifiedSeriesPipeline(
       const targetScenes = ep1.scenes.slice(0, maxVideos);
       for (let sIdx = 0; sIdx < targetScenes.length; sIdx++) {
         const sc = targetScenes[sIdx];
-        // Match speaking character's Imagen portrait for visual consistency
         const speakerIdx = charList.findIndex((c) =>
           c.name
             .toLowerCase()
@@ -897,7 +1118,7 @@ export async function runUnifiedSeriesPipeline(
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Gemini Omni error";
           report.notes.push(
-            `Step 4 gemini-omni-1.2-flash fallback on Ep1 Sc${sIdx + 1} (${msg}) — using CinematicArtCanvas.`
+            `Step 4 gemini-omni-1.2-flash fallback on Ep1 Sc${sIdx + 1} (${msg}) — using Illustrated Canvas + Gemini TTS.`
           );
           quotaHit = true;
           break;
@@ -918,7 +1139,6 @@ export async function runUnifiedSeriesPipeline(
 
   const posterTheme = pickPosterTheme(script.themeTag, input.posterTheme);
 
-  // If PostgreSQL is not configured, persist seamlessly to in-memory store
   if (!prisma) {
     const series = buildInMemorySeriesFromGemini(
       script,
@@ -928,12 +1148,12 @@ export async function runUnifiedSeriesPipeline(
       posterUrl,
       charList,
       portraitUrls,
-      videoUrlMap
+      videoUrlMap,
+      audioUrlMap
     );
     return { series, report };
   }
 
-  // PERSIST FULL SERIES TO POSTGRESQL VIA PRISMA (falling back to memory on DB error)
   try {
     const createdSeries = await prisma.series.create({
       data: {
@@ -978,6 +1198,7 @@ export async function runUnifiedSeriesPipeline(
           baggage: ch.baggage || "Holding an explosive secret.",
           visualDescription: ch.visualDescription || "",
           portraitUrl: portraitUrls[i] ?? null,
+          voiceName: GEMINI_TTS_VOICES[i % GEMINI_TTS_VOICES.length],
           voicePitch: [1.08, 0.9, 1.15][i % 3],
           voiceRate: 1.05,
           avatarConfigJson: JSON.stringify({
@@ -1069,6 +1290,7 @@ export async function runUnifiedSeriesPipeline(
                 stageDirection: sc.stageDirection || sc.visualPrompt || "",
                 visualPrompt: sc.visualPrompt || "",
                 videoUrl: videoUrlMap.get(`${epNum}:${sIdx}`) ?? null,
+                audioUrl: audioUrlMap.get(`${epNum}:${sIdx}`) ?? null,
                 durationSeconds: 6,
                 featuredCharIdsJson: JSON.stringify(featuredIds),
                 lines: {
@@ -1107,7 +1329,8 @@ export async function runUnifiedSeriesPipeline(
     posterUrl,
     charList,
     portraitUrls,
-    videoUrlMap
+    videoUrlMap,
+    audioUrlMap
   );
   return { series: memSeries, report };
 }
