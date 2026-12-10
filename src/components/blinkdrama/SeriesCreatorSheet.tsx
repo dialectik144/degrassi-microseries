@@ -98,6 +98,7 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
           episodeCount: 3,
           totalEpisodes,
           themes,
+          fullAiVideoMode: Boolean(hasGeminiKey && generateVideos),
           generateVideos: Boolean(hasGeminiKey && generateVideos),
           maxVideoScenes: 4,
         }),
@@ -119,7 +120,10 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
     { label: "Gemini 2.5 Flash — Degrassi Script JSON", icon: Film },
     { label: "Imagen 3 — Dramatic 2:3 Cover Poster", icon: ImageIcon },
     { label: "Imagen 3 — Consistent 9:16 Cast Portraits", icon: Sparkles },
-    { label: "Veo 3.0 Fast — 9:16 Vertical Scene Videos", icon: Video },
+    {
+      label: "Gemini Omni 1.2 Flash — 9:16 Video + Native Speech & SFX",
+      icon: Video,
+    },
   ];
 
   return (
@@ -164,7 +168,7 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
             {hasGeminiKey === null
               ? "Checking server AI pipeline..."
               : hasGeminiKey
-                ? "GEMINI_API_KEY detected — Full Gemini + Imagen + Veo"
+                ? "GEMINI_API_KEY active — Gemini + Imagen + Omni 1.2 Video"
                 : "Zero-Cost Fallback Mode ($0 · CinematicArtCanvas)"}
           </span>
         </div>
@@ -238,7 +242,7 @@ export const SeriesCreatorSheet: React.FC<SeriesCreatorSheetProps> = ({
               onChange={(e) => setGenerateVideos(e.target.checked)}
               className="accent-[#F5C518]"
             />
-            <span>Veo 3.0 9:16 Clips</span>
+            <span>Full AI Video Mode</span>
           </label>
         </div>
 

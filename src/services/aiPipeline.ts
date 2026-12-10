@@ -16,7 +16,7 @@ import { DEFAULT_AVATAR_CONFIG } from "@/lib/serializers";
 export const AI_MODELS = {
   script: "gemini-2.5-flash",
   image: "imagen-3.0-generate-002",
-  video: "veo-3.0-fast-generate-001",
+  video: "gemini-omni-1.2-flash",
 } as const;
 
 export interface GenerateSeriesPipelineInput {
@@ -27,7 +27,7 @@ export interface GenerateSeriesPipelineInput {
   posterTheme?: PosterThemeKey;
   episodeCount?: number; // playable episodes to generate (default 3, max 5)
   totalEpisodes?: number; // catalog total listed episodes (e.g. 25)
-  generateVideos?: boolean; // optionally disable Veo to save quota
+  generateVideos?: boolean; // Full AI Video Mode via gemini-omni-1.2-flash
   maxVideoScenes?: number; // default 4 (Episode 1's 4 scenes) for low cost
 }
 
@@ -36,7 +36,11 @@ export interface PipelineStepReport {
   script: "gemini-2.5-flash" | "procedural_fallback";
   poster: "imagen-3.0-generate-002" | "procedural_fallback";
   portraits: "imagen-3.0-generate-002" | "partial_imagen" | "procedural_fallback";
-  videos: "veo-3.0-fast-generate-001" | "partial_veo" | "skipped" | "procedural_fallback";
+  videos:
+    | "gemini-omni-1.2-flash"
+    | "partial_omni"
+    | "skipped"
+    | "procedural_fallback";
   generatedVideoCount: number;
   notes: string[];
 }
@@ -391,7 +395,7 @@ async function generateCharacterPortraitWithImagen(
   folderSlug: string,
   charIdx: number,
   char: GeminiCharacterOut
-): Promise<string | null> {
+): Promise<{ url: string; base64: string } | null> {
   const prompt = `Cinematic 9:16 vertical character still photograph for a realistic prestige teen drama series. ${char.visualDescription}. Moody obsidian background, warm gold rim light, intense candid expression, 85mm lens portrait, 35mm film grain. Strictly NO text, NO letters, NO watermark.`;
 
   const res = await ai.models.generateImages({
@@ -406,78 +410,140 @@ async function generateCharacterPortraitWithImagen(
 
   const b64 = res?.generatedImages?.[0]?.image?.imageBytes;
   if (!b64) return null;
-  return saveGeneratedAsset(
+  const url = await saveGeneratedAsset(
     folderSlug,
     `char-${charIdx + 1}.png`,
-    Buffer.from(b64, "base64")
+    Buffer.from(b64, "base64"),
+    "image/png"
   );
+  return { url, base64: b64 };
 }
 
 // ============================================================================
-// STEP 4: Veo 3.0 Fast — 9:16 Vertical Scene Videos (6-second clips)
+// STEP 4: Gemini Omni 1.2 Flash — 9:16 Vertical Scene Videos via Interactions API
+// Generates live-action vertical MP4 with native synchronized dialogue & SFX.
 // ============================================================================
-async function generateSceneVideoWithVeo(
+async function generateSceneVideoWithGeminiOmni(
   ai: GoogleGenAI,
   apiKey: string,
   folderSlug: string,
   epNum: number,
   sceneOrder: number,
   scene: GeminiSceneOut,
-  characters: GeminiCharacterOut[]
+  characters: GeminiCharacterOut[],
+  speakerPortraitBase64: string | null
 ): Promise<string | null> {
   const charGuide = characters
-    .map((c) => `${c.name} (${c.visualDescription})`)
+    .map((c) => `${c.name} (Age ${c.age}): ${c.visualDescription}`)
     .join("; ");
 
-  const prompt = `Cinematic 9:16 vertical live-action drama shot, 35mm film grain, moody chiaroscuro lighting, ${scene.cameraMotion.toLowerCase().replace(/_/g, " ")} camera movement. ${scene.visualPrompt}. Character consistency reference: ${charGuide}. Realistic grounded acting, no on-screen text or subtitles.`;
+  const spokenLine = scene.dialogue?.trim() || scene.cliffhangerHook?.trim() || "";
+  const speaker = scene.speakerName?.trim() || characters[0]?.name || "Lead";
 
-  let operation = await ai.models.generateVideos({
-    model: AI_MODELS.video,
-    prompt,
-    config: {
-      numberOfVideos: 1,
-      aspectRatio: "9:16",
-      durationSeconds: 6,
-    },
+  const promptText = [
+    `Generate a 6-second 9:16 vertical live-action prestige teen drama scene with native synchronized human dialogue and realistic ambient sound effects.`,
+    `Visual Direction: 35mm film grain, moody obsidian shadows with warm amber/gold rim lighting, ${scene.cameraMotion.toLowerCase().replace(/_/g, " ")} camera motion. ${scene.visualPrompt}`,
+    `Setting & Action: ${scene.locationTag}. ${scene.stageDirection}`,
+    `Character Consistency Reference: ${charGuide}`,
+    `Synchronized Spoken Dialogue (must be naturally spoken aloud by ${speaker} with ${scene.emotion.toLowerCase()} emotional delivery and lip-synced realism): "${spokenLine}"`,
+    `Audio & SFX: Realistic room tone, subtle dramatic ambience matching ${scene.locationKey.toLowerCase().replace(/_/g, " ")}, natural footsteps/locker/phone cues as appropriate. No background music drowning out the voice. Strictly NO on-screen text, captions, or watermarks.`,
+  ].join("\n\n");
+
+  const inputBlocks: Array<
+    | { type: "image"; data: string; mime_type: "image/png" }
+    | { type: "text"; text: string }
+  > = [];
+
+  if (speakerPortraitBase64) {
+    inputBlocks.push({
+      type: "image",
+      data: speakerPortraitBase64,
+      mime_type: "image/png",
+    });
+  }
+  inputBlocks.push({
+    type: "text",
+    text: promptText,
   });
 
-  // Poll cleanly with 120s safety cap per clip
+  let interaction = await ai.interactions.create({
+    model: AI_MODELS.video,
+    input: inputBlocks,
+    response_format: {
+      type: "video",
+      aspect_ratio: "9:16",
+      duration: "6s",
+      resolution: "720p",
+    },
+    background: true,
+  });
+
+  // Poll cleanly until interaction completes (120s safety cap per clip)
   const deadline = Date.now() + 120_000;
-  while (!operation.done) {
+  while (
+    interaction.status === "in_progress" ||
+    interaction.status === "queued"
+  ) {
     if (Date.now() > deadline) {
-      throw new Error("Veo video generation timed out after 120s.");
+      throw new Error("gemini-omni-1.2-flash video generation timed out after 120s.");
     }
     await new Promise((r) => setTimeout(r, 5000));
-    operation = await ai.operations.getVideosOperation({ operation });
+    interaction = await ai.interactions.get(interaction.id);
   }
 
-  const videoObj = operation.response?.generatedVideos?.[0]?.video;
-  if (!videoObj) return null;
-
-  const filename = `ep${epNum}-sc${sceneOrder}.mp4`;
-
-  if (videoObj.videoBytes) {
-    return saveGeneratedAsset(
-      folderSlug,
-      filename,
-      Buffer.from(videoObj.videoBytes, "base64"),
-      "video/mp4"
+  if (interaction.status !== "completed") {
+    throw new Error(
+      `gemini-omni-1.2-flash interaction ended with status: ${interaction.status}`
     );
   }
 
-  if (videoObj.uri) {
-    const dlRes = await fetch(videoObj.uri, {
+  // Extract generated VideoContent from SDK convenience field or raw steps
+  const videoBlock =
+    interaction.output_video ??
+    (() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const steps = (interaction.steps ?? []) as Array<any>;
+      for (const step of steps) {
+        const contents = Array.isArray(step?.content)
+          ? step.content
+          : step?.content
+            ? [step.content]
+            : [];
+        for (const item of contents) {
+          if (item?.type === "video") return item;
+        }
+      }
+      return null;
+    })();
+
+  if (!videoBlock) return null;
+
+  const filename = `ep${epNum}-sc${sceneOrder}.mp4`;
+
+  if (videoBlock.data) {
+    return saveGeneratedAsset(
+      folderSlug,
+      filename,
+      Buffer.from(videoBlock.data, "base64"),
+      videoBlock.mime_type || "video/mp4"
+    );
+  }
+
+  if (videoBlock.uri) {
+    const dlRes = await fetch(videoBlock.uri, {
       headers: { "x-goog-api-key": apiKey },
     });
     if (!dlRes.ok) {
-      throw new Error(`Failed downloading Veo clip (${dlRes.status})`);
+      throw new Error(
+        `Failed downloading gemini-omni-1.2-flash clip (${dlRes.status})`
+      );
     }
     const arrayBuf = await dlRes.arrayBuffer();
     return saveGeneratedAsset(
       folderSlug,
       filename,
       Buffer.from(arrayBuf),
-      "video/mp4"
+      videoBlock.mime_type || "video/mp4"
     );
   }
 
@@ -746,20 +812,23 @@ export async function runUnifiedSeriesPipeline(
   // STEP 3: Generate Consistent 9:16 Character Portraits via Imagen 3
   const charList = script.characters.slice(0, 3);
   const portraitUrls: Array<string | null> = [];
+  const portraitBase64s: Array<string | null> = [];
   let portraitSuccess = 0;
 
   for (let i = 0; i < charList.length; i++) {
     try {
-      const url = await generateCharacterPortraitWithImagen(
+      const portrait = await generateCharacterPortraitWithImagen(
         ai,
         folderSlug,
         i,
         charList[i]
       );
-      portraitUrls.push(url);
-      if (url) portraitSuccess++;
+      portraitUrls.push(portrait?.url ?? null);
+      portraitBase64s.push(portrait?.base64 ?? null);
+      if (portrait) portraitSuccess++;
     } catch (err) {
       portraitUrls.push(null);
+      portraitBase64s.push(null);
       report.notes.push(
         `Step 3 portrait ${i + 1} fallback (${err instanceof Error ? err.message : "quota/error"}).`
       );
@@ -767,7 +836,10 @@ export async function runUnifiedSeriesPipeline(
         String(err).toLowerCase().includes("quota") ||
         String(err).includes("429")
       ) {
-        while (portraitUrls.length < charList.length) portraitUrls.push(null);
+        while (portraitUrls.length < charList.length) {
+          portraitUrls.push(null);
+          portraitBase64s.push(null);
+        }
         break;
       }
     }
@@ -779,7 +851,7 @@ export async function runUnifiedSeriesPipeline(
     report.portraits = "partial_imagen";
   }
 
-  // STEP 4: Generate 9:16 Vertical Scene Videos via Veo 3.0 Fast (Optional / Quota-Safe)
+  // STEP 4: Full AI Video Mode via gemini-omni-1.2-flash (Interactions API with native speech & SFX)
   const videoUrlMap = new Map<string, string>();
   const shouldGenVideos = input.generateVideos !== false;
   const maxVideos = Math.max(0, Math.min(4, input.maxVideoScenes ?? 4));
@@ -787,7 +859,7 @@ export async function runUnifiedSeriesPipeline(
   if (!shouldGenVideos || maxVideos === 0) {
     report.videos = "skipped";
     report.notes.push(
-      "Step 4 Veo video generation skipped by request — scenes use CinematicArtCanvas + portraits."
+      "Step 4 Full AI Video Mode skipped — scenes use CinematicArtCanvas + portraits."
     );
   } else {
     let quotaHit = false;
@@ -796,24 +868,36 @@ export async function runUnifiedSeriesPipeline(
       const targetScenes = ep1.scenes.slice(0, maxVideos);
       for (let sIdx = 0; sIdx < targetScenes.length; sIdx++) {
         const sc = targetScenes[sIdx];
+        // Match speaking character's Imagen portrait for visual consistency
+        const speakerIdx = charList.findIndex((c) =>
+          c.name
+            .toLowerCase()
+            .includes((sc.speakerName || "").toLowerCase().split(" ")[0] || "___")
+        );
+        const speakerPortraitB64 =
+          speakerIdx >= 0
+            ? (portraitBase64s[speakerIdx] ?? portraitBase64s[0] ?? null)
+            : (portraitBase64s[0] ?? null);
+
         try {
-          const vUrl = await generateSceneVideoWithVeo(
+          const vUrl = await generateSceneVideoWithGeminiOmni(
             ai,
             apiKey,
             folderSlug,
             ep1.episodeNumber || 1,
             sc.sceneOrder || sIdx + 1,
             sc,
-            charList
+            charList,
+            speakerPortraitB64
           );
           if (vUrl) {
             videoUrlMap.set(`${ep1.episodeNumber || 1}:${sIdx}`, vUrl);
             report.generatedVideoCount++;
           }
         } catch (err) {
-          const msg = err instanceof Error ? err.message : "Veo error";
+          const msg = err instanceof Error ? err.message : "Gemini Omni error";
           report.notes.push(
-            `Step 4 Veo fallback on Ep1 Sc${sIdx + 1} (${msg}) — using CinematicArtCanvas.`
+            `Step 4 gemini-omni-1.2-flash fallback on Ep1 Sc${sIdx + 1} (${msg}) — using CinematicArtCanvas.`
           );
           quotaHit = true;
           break;
@@ -823,9 +907,9 @@ export async function runUnifiedSeriesPipeline(
         report.generatedVideoCount === targetScenes.length &&
         targetScenes.length > 0
       ) {
-        report.videos = "veo-3.0-fast-generate-001";
+        report.videos = "gemini-omni-1.2-flash";
       } else if (report.generatedVideoCount > 0) {
-        report.videos = "partial_veo";
+        report.videos = "partial_omni";
       } else if (quotaHit) {
         report.videos = "procedural_fallback";
       }

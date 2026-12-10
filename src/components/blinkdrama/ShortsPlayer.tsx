@@ -154,13 +154,23 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, timeline, episodeNumber, series.id, series.totalEpisodes, isVip, unlockedKeys]);
 
-  // Sync Web Speech API voiceover & subtle dramatic stings
+  // Sync Web Speech API fallback ONLY when no native MP4 video clip is playing.
+  // When an actual gemini-omni-1.2-flash MP4 video is playing, mute/disable Web Speech
+  // so the video's native synchronized dialogue & sound effects play cleanly.
   useEffect(() => {
-    if (!playing || !voiceEnabled || !timeline) return;
+    if (!playing || !timeline) return;
     const f = Math.floor(frame);
     const activeSc = timeline.scenes.find(
       (s) => f >= s.startFrame && f < s.endFrame
     );
+
+    if (activeSc?.scene.videoUrl) {
+      voice.stopAll();
+      return;
+    }
+
+    if (!voiceEnabled) return;
+
     if (activeSc && activeSc.scene.id !== lastSceneIdRef.current) {
       lastSceneIdRef.current = activeSc.scene.id;
       voice.playSceneSting(activeSc.scene.beatType);
@@ -328,11 +338,12 @@ export const ShortsPlayer: React.FC<ShortsPlayerProps> = ({
                   key={sc.videoUrl}
                   src={sc.videoUrl}
                   autoPlay={playing}
-                  muted
+                  muted={!voiceEnabled}
                   loop
                   playsInline
                   ref={(el) => {
                     if (!el) return;
+                    el.muted = !voiceEnabled;
                     if (playing) {
                       el.play().catch(() => {});
                     } else {

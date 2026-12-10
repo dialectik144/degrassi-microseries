@@ -191,7 +191,7 @@ export const BlinkDramaApp: React.FC<BlinkDramaAppProps> = ({
     setActiveTab("shorts");
     if (report?.mode === "google_genai") {
       showToast(
-        `AI Premiere: "${created.title}" (${report.generatedVideoCount ?? 0} Veo clips)!`
+        `AI Premiere: "${created.title}" (${report.generatedVideoCount ?? 0} Omni 1.2 clips)!`
       );
     } else {
       showToast(`Premiere ready: "${created.title}" ($0 Fallback Engine)!`);

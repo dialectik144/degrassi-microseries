@@ -24,7 +24,8 @@ export async function GET() {
  * 1. Gemini 2.5 Flash structured JSON script
  * 2. Imagen 3 dramatic 2:3 cover poster
  * 3. Imagen 3 consistent 9:16 character portraits
- * 4. Veo 3.0 Fast 9:16 vertical scene videos
+ * 4. Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`) 9:16 vertical scene videos
+ *    via the `@google/genai` Interactions API with native synchronized speech & SFX.
  * Automatically falls back to $0 procedural rendering and in-memory persistence if keys/DB are absent.
  */
 export async function POST(request: Request) {
@@ -36,6 +37,11 @@ export async function POST(request: Request) {
         : typeof body.title === "string" && body.title.trim()
           ? `A high-stakes realistic teen drama titled "${body.title.trim()}" about secrets, betrayal, and class divide.`
           : "An anonymous group chat leaks a scholarship student's family secret right before prom night.";
+
+    const fullAiVideoMode =
+      body.fullAiVideoMode !== undefined
+        ? Boolean(body.fullAiVideoMode)
+        : body.generateVideos !== false;
 
     const { series, report } = await runUnifiedSeriesPipeline(
       getPrismaClient(),
@@ -50,7 +56,7 @@ export async function POST(request: Request) {
           typeof body.episodeCount === "number" ? body.episodeCount : 3,
         totalEpisodes:
           typeof body.totalEpisodes === "number" ? body.totalEpisodes : 25,
-        generateVideos: body.generateVideos !== false,
+        generateVideos: fullAiVideoMode,
         maxVideoScenes:
           typeof body.maxVideoScenes === "number" ? body.maxVideoScenes : 4,
       }
