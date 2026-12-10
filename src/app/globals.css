@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+:root {
+  --obsidian: #0a0a0a;
+  --surface: #161618;
+  --surface-hover: #1f1f23;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --gold: #f5c518;
+  --amber: #eab308;
+  --muted-text: #8e8e93;
+}
+
+@theme inline {
+  --color-background: var(--obsidian);
+  --color-foreground: #ffffff;
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+body {
+  background-color: #0a0a0a;
+  color: #ffffff;
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-serif-drama {
+  font-family: var(--font-serif-drama), Georgia, serif;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Hide scrollbars cleanly for horizontal category pills */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

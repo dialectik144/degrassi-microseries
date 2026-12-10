@@ -1,0 +1,168 @@
+// DegrassiGen / NextGen Studio — Prisma Schema
+// Default: Local SQLite for instant zero-config development.
+//
+// Phase 2 Supabase / PostgreSQL Migration Path:
+// 1. Change `provider = "sqlite"` to `provider = "postgresql"`
+// 2. Add `directUrl = env("DIRECT_URL")` under datasource db
+// 3. Point DATABASE_URL to your Supabase pooled connection string
+// 4. Run `npx prisma migrate deploy`
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Series {
+  id             String         @id @default(cuid())
+  title          String
+  tagline        String
+  setting        String
+  settingDetail  String
+  seasonLength   Int            @default(5)
+  totalEpisodes  Int            @default(25)
+  genreLabel     String         @default("Campus Scandal")
+  categoriesJson String         @default("[\"Popular\"]")
+  posterTheme    String         @default("group_chat")
+  posterUrl      String?        // Real Imagen 3 2:3 poster path (e.g. /generated/.../poster.png)
+  badgeTag       String?        // HOT | NEW | EXCLUSIVE | null
+  likesCount     Int            @default(14200)
+  themesJson     String         @default("[]")
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  characters     Character[]
+  relationships  Relationship[]
+  episodes       Episode[]
+}
+
+model Character {
+  id                String   @id @default(cuid())
+  seriesId          String
+  name              String
+  age               Int      @default(17)
+  gradeOrRole       String
+  socialCircle      String
+  flaw              String
+  familyPressure    String
+  baggage           String
+  visualDescription String   @default("") // Locked appearance spec for Imagen/Veo consistency
+  portraitUrl       String?  // Real Imagen 3 9:16 portrait path
+  voicePitch        Float    @default(1.0)
+  voiceRate         Float    @default(1.04)
+  avatarConfigJson  String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  series            Series         @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  relationshipsFrom Relationship[] @relation("RelationshipFrom")
+  relationshipsTo   Relationship[] @relation("RelationshipTo")
+  dialogueLines     DialogueLine[]
+
+  @@index([seriesId])
+}
+
+model Relationship {
+  id           String   @id @default(cuid())
+  seriesId     String
+  fromCharId   String
+  toCharId     String
+  status       String   // DATING | EXES | FEUDING | ALLIES | SECRET_CRUSH | FAMILY | BLACKMAIL | COMPLICATED
+  trustScore   Int      @default(0)   // -100 to +100
+  tensionLevel Int      @default(40)  // 0 to 100
+  secretHolder String?
+  historyNote  String
+  updatedAt    DateTime @updatedAt
+
+  series   Series    @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  fromChar Character @relation("RelationshipFrom", fields: [fromCharId], references: [id], onDelete: Cascade)
+  toChar   Character @relation("RelationshipTo", fields: [toCharId], references: [id], onDelete: Cascade)
+
+  @@unique([seriesId, fromCharId, toCharId])
+  @@index([seriesId])
+}
+
+model Episode {
+  id               String   @id @default(cuid())
+  seriesId         String
+  episodeNumber    Int
+  title            String
+  logline          String
+  aPlotTitle       String
+  aPlotSummary     String
+  aPlotTheme       String
+  bPlotTitle       String
+  bPlotSummary     String
+  coldOpenHook     String
+  cliffhanger      String
+  nextEpisodeTease String
+  durationSeconds  Int      @default(60)
+  status           String   @default("READY")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  series       Series           @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  scenes       Scene[]
+  consequences ConsequenceLog[]
+
+  @@unique([seriesId, episodeNumber])
+  @@index([seriesId])
+}
+
+model Scene {
+  id                  String  @id @default(cuid())
+  episodeId           String
+  sceneOrder          Int
+  beatType            String  // COLD_OPEN | A_PLOT | B_PLOT | CONVERGENCE | CLIFFHANGER
+  locationKey         String  // HALLWAY | MEDIA_LAB | CAFETERIA | BLEACHERS | LOCKER_ROOM | STAIRWELL | GROUP_CHAT | BAND_ROOM | BUS_STOP | COUNSELOR_OFFICE
+  locationTag         String
+  timeOfDay           String  // MORNING | MIDDAY | AFTERNOON | GOLDEN_HOUR | NIGHT
+  cameraMotion        String  // PAN_LEFT | PAN_RIGHT | ZOOM_IN | ZOOM_OUT | HANDHELD_PUSH | STATIC_TENSION
+  mood                String  // FLUORESCENT_TENSE | WARM_AWKWARD | COLD_EXPOSURE | LOCKER_SHADOW | GROUP_CHAT_GLOW | CLIFFHANGER_RED
+  stageDirection      String
+  visualPrompt        String  @default("") // Veo 3.0 prompt for 9:16 vertical video generation
+  videoUrl            String? // Real Veo 3.0 9:16 MP4 path (e.g. /generated/.../ep1-sc1.mp4)
+  durationSeconds     Float
+  featuredCharIdsJson String  @default("[]")
+
+  episode Episode        @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  lines   DialogueLine[]
+
+  @@index([episodeId])
+}
+
+model DialogueLine {
+  id           String  @id @default(cuid())
+  sceneId      String
+  lineOrder    Int
+  characterId  String?
+  speakerLabel String
+  text         String
+  emotion      String  // TENSE | DEFENSIVE | VULNERABLE | ANGRY | SMUG | SHOCKED | WHISPER | AWKWARD
+  deliveryCue  String
+
+  scene     Scene      @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  character Character? @relation(fields: [characterId], references: [id], onDelete: SetNull)
+
+  @@index([sceneId])
+}
+
+model ConsequenceLog {
+  id                 String  @id @default(cuid())
+  episodeId          String
+  relationshipId     String?
+  fromCharName       String
+  toCharName         String
+  trustDelta         Int
+  previousStatus     String
+  newStatus          String
+  summary            String
+  carriedIntoEpisode Int
+
+  episode Episode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+
+  @@index([episodeId])
+}
